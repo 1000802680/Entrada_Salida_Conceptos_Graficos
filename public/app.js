@@ -34,8 +34,8 @@ function renderRegister(){
   document.querySelector('#register-form').onsubmit=async e=>{e.preventDefault();const error=document.querySelector('#register-error');try{const result=await api('register',{method:'POST',body:JSON.stringify(Object.fromEntries(new FormData(e.currentTarget)))});setSession(result);state.tab='qr';render()}catch(err){error.innerHTML=`<div class="error">${esc(err.message)}</div>`}};
 }
 async function loadData(){
-  const [workers,events,report,users]=await Promise.all([api('workers'),api('events'),api('export'),state.user.role==='admin'?api('users'):Promise.resolve([])]);
-  state.workers=workers;state.events=events;state.report=report;state.users=users;
+  const data=await api('dashboard');
+  state.workers=data.workers;state.events=data.events;state.report=data.report;state.users=data.users;
 }
 async function renderDashboard(){
   try{if(state.user.role==='admin')await loadData();else if(state.user.role==='worker'){state.myQr=await api('my-qr');state.events=[];state.workers=[];state.users=[];state.report=[];if(!state.user.canScan)state.tab='qr';else if(!['qr','scan'].includes(state.tab))state.tab='qr'}else{state.myQr=null;state.events=[];state.workers=[];state.users=[];state.report=[];state.tab=state.user.canScan?'scan':'access'}}catch(error){app.innerHTML=`<div class="auth-wrap"><div class="auth-card"><h1>No se pudo cargar</h1><p class="error">${esc(error.message)}</p><button class="primary" onclick="location.reload()">Reintentar</button></div></div>`;return}
