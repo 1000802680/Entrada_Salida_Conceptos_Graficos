@@ -136,6 +136,20 @@ async function append(env, tab, record) {
   rowCache.delete(tab);
   return result;
 }
+async function updateUserPassword(env, targetId, password) {
+  const result = await sheets(env, `/values/${encodeURIComponent('Users!A1:L')}`);
+  const values = result.values || [];
+  const rowIndex = values.findIndex((row, index) => index > 0 && row[0] === targetId);
+  if (rowIndex < 1) return false;
+  const salt = b64(crypto.getRandomValues(new Uint8Array(16)));
+  const passwordHash = await digestPassword(password, salt);
+  await sheets(env, `/values/${encodeURIComponent(`Users!F${rowIndex + 1}:G${rowIndex + 1}`)}?valueInputOption=RAW`, {
+    method: 'PUT', body: JSON.stringify({ values: [[passwordHash, salt]] })
+  });
+  rowCache.delete('Users');
+  return true;
+}
+
 async function requireSheets(env) {
   const required = ['GOOGLE_SERVICE_ACCOUNT_EMAIL', 'GOOGLE_PRIVATE_KEY', 'GOOGLE_SHEET_ID', 'SESSION_SECRET'];
   const missing = required.filter(name => !env[name]);
@@ -210,6 +224,18 @@ async function api(request, env) {
       await append(env, 'Entities', { id: entityId, name: entityName, createdAt: new Date().toISOString() });
       await append(env, 'Users', user);
       return json({ token: await makeSession(user, env), user: { name, email: '', cedula, role: 'admin', canScan: true, entityName } }, 201);
+    }
+    if (request.method === 'POST' && path === 'recover-admin-password') {
+      const body = await request.json();
+      if (!env.BOOTSTRAP_SETUP_KEY) return fail('La recuperación del administrador no está configurada en Cloudflare.', 500);
+      if (String(body.recoveryKey || '') !== env.BOOTSTRAP_SETUP_KEY) return fail('La clave inicial de recuperación no es correcta.', 403);
+      const cedula = normalizeCedula(body.cedula);
+      const password = String(body.password || '');
+      if (!cedula || password.length < 10) return fail('Escribe la cédula administrativa y una contraseña de al menos 10 caracteres.');
+      const admin = (await rows(env, 'Users')).find(item => item.active !== 'false' && item.role === 'admin' && normalizeCedula(item.cedula) === cedula);
+      if (!admin) return fail('No encontramos una cuenta administradora activa con esa cédula.', 404);
+      if (!await updateUserPassword(env, admin.id, password)) return fail('No se pudo actualizar la contraseña.', 500);
+      return json({ ok: true });
     }
     if (request.method === 'POST' && path === 'register') {
       const body = await request.json();
@@ -321,6 +347,17 @@ async function api(request, env) {
       if (users.some(item => item.id !== targetId && item.entityId === user.entityId && item.active !== 'false' && normalizeCedula(item.cedula) === cedula)) return fail('Esa cédula ya está asignada a otra cuenta.', 409);
       if (!await updateUserAccess(env, targetId, cedula, target.role === 'admin' || canScan)) return fail('No se pudo guardar el acceso del usuario.', 500);
       return json({ ok: true, cedula, canScan: target.role === 'admin' || canScan });
+    }
+    if (request.method === 'PUT' && path.startsWith('users/') && path.endsWith('/password')) {
+      const targetId = path.split('/')[1];
+      const body = await request.json();
+      const password = String(body.newPassword || '');
+      if (password.length < 10) return fail('La nueva contraseña debe tener al menos 10 caracteres.');
+      if (!await verifyAdminPassword(env, user, body.adminPassword)) return fail('Confirma la contraseña actual del administrador.', 403);
+      const target = (await rows(env, 'Users')).find(item => item.id === targetId && item.entityId === user.entityId && item.active !== 'false');
+      if (!target) return fail('No encontramos esa cuenta activa.', 404);
+      if (!await updateUserPassword(env, targetId, password)) return fail('No se pudo cambiar la contraseña.', 500);
+      return json({ ok: true });
     }
     if (request.method === 'POST' && path === 'users') {
       return fail('Las personas crean su propia cuenta desde “Crear mi cuenta de trabajador”.', 410);
