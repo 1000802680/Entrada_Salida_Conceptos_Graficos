@@ -486,6 +486,22 @@ async function api(request, env) {
       const worker = (await rows(env, 'Workers')).find(w => w.id === workerId && w.entityId === user.entityId && w.active !== 'false');
       return worker ? json({ token: worker.qrToken, name: worker.name, cedula: worker.cedula }) : fail('No se encontró la persona.', 404);
     }
+    if (request.method === 'DELETE' && path.startsWith('users/') && path.endsWith('/account') && user.role === 'admin') {
+      const targetId = path.split('/')[1], body = await request.json().catch(() => ({}));
+      if (!targetId || targetId === user.sub) return fail('No puedes eliminar tu propia cuenta de administrador.', 403);
+      if (!await verifyAdminPassword(env, user, body.adminPassword)) return fail('Confirma la contraseña del administrador para eliminar la cuenta.', 403);
+      const accounts = await rows(env, 'Users');
+      const target = accounts.find(item => item.id === targetId && item.entityId === user.entityId && item.active !== 'false');
+      if (!target) return fail('No encontramos esa cuenta activa.', 404);
+      if (target.role !== 'worker') return fail('Solo se pueden eliminar cuentas de trabajadores desde aquí.', 403);
+      await setWorkerActive(env, targetId, false);
+      const sheet = await sheets(env, `/values/${encodeURIComponent('Users!A1:N')}`);
+      const values = sheet.values || [];
+      const rowIndex = values.findIndex((row, index) => index > 0 && row[0] === targetId);
+      if (rowIndex > 0) await sheets(env, `/values/${encodeURIComponent(`Users!A${rowIndex + 1}:N${rowIndex + 1}`)}:clear`, { method: 'POST', body: '{}' });
+      rowCache.delete('Users'); rowCache.delete('Workers');
+      return json({ ok: true, id: targetId });
+    }
     if (request.method === 'GET' && path === 'users') {
       return json((await rows(env, 'Users')).filter(u => u.entityId === user.entityId && u.active !== 'false').map(({ id, name, role, createdAt, cedula, canScan, resetRequestedAt, resetRequestStatus }) => ({ id, name, role, createdAt, cedula: cedula || '', canScan: role === 'admin' || canScan === 'true', resetRequestedAt: resetRequestedAt || '', resetRequestStatus: resetRequestStatus || '' })));
     }
