@@ -122,3 +122,21 @@ body{background:#f2f7fa}
 .admin-action-modal,.reset-password-modal{backdrop-filter:blur(5px)}
 .admin-confirm-card .primary{box-shadow:0 5px 14px #087fae24}
 @media(max-width:520px){.user-row-actions{min-width:132px}.admin-confirm-card .confirm-actions{flex-direction:column}.admin-confirm-card .confirm-actions button{width:100%}}
+
+/* Clearer QR confirmations and schedule controls */
+.scan-confirmation{padding:17px 19px;border-radius:14px;font-size:17px;line-height:1.55;box-shadow:0 8px 24px #087fae12}
+#toast{font-size:15px;line-height:1.45;max-width:min(560px,calc(100vw - 32px));padding:14px 20px;text-align:center}
+.reminder-settings-panel{border-color:#cce4ef;background:linear-gradient(145deg,#fff 55%,#f1f9fc)}
+.schedule-badge{flex:0 0 auto;padding:8px 12px;border-radius:999px;background:#e2f2f8;color:#086589;font-size:13px;font-weight:800}
+.schedule-grid{display:grid;grid-template-columns:repeat(3,minmax(150px,1fr));gap:16px;margin:22px 0}
+.schedule-grid .field{font-size:14px}
+.schedule-grid input{min-height:46px}
+.schedule-option{margin-top:18px;padding:17px 18px;border:1px solid #d8eaf1;border-radius:14px;background:#f8fcfe}
+.schedule-option p{margin:8px 0 0 27px;color:#66808d;font-size:14px;line-height:1.5}
+.check-field{display:flex;align-items:center;gap:10px;color:#16485b;font-size:15px;font-weight:750}
+.check-field input{width:19px;height:19px;accent-color:#0784b2}
+.saturday-times{max-width:620px;margin:18px 0 0 27px;grid-template-columns:repeat(2,minmax(150px,1fr))}
+.saturday-times input:disabled{opacity:.55;background:#edf3f5}
+.schedule-actions{display:flex;flex-wrap:wrap;gap:12px;margin-top:22px}
+.schedule-actions button{min-height:46px}
+@media(max-width:700px){.schedule-grid{grid-template-columns:1fr}.schedule-badge{white-space:normal}.saturday-times{margin-left:0}.schedule-option p{margin-left:0}.schedule-actions button{width:100%}}
