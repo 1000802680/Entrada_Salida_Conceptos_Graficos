@@ -154,3 +154,6 @@ body{background:#f2f7fa}
 .danger:hover{background:#962d24}
 .delete-attendance{min-height:35px;padding:7px 11px;font-size:12px;white-space:nowrap}
 @media(max-width:700px){.delete-attendance{min-height:38px}}
+
+.delete-user-account{min-height:38px;border:1px solid #e5b8b3;border-radius:10px;background:#fff2f0;color:#a52e24;font-weight:750;padding:8px 11px;transition:background .15s ease,transform .15s ease}
+.delete-user-account:hover{background:#ffe4e1;transform:translateY(-1px)}
