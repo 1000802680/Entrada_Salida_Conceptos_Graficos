@@ -16,6 +16,8 @@ function privateKeyBytes(value) {
 }
 
 let tokenCache;
+const rowCache = new Map();
+const ROW_CACHE_TTL_MS = 10_000;
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
@@ -25,6 +27,25 @@ function id() { return crypto.randomUUID(); }
 function b64(bytes) { return btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_'); }
 function utf8(value) { return new TextEncoder().encode(value); }
 function localDate(date = new Date()) { return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota', year: 'numeric', month: '2-digit', day: '2-digit' }).format(date); }
+function attendanceReport(activeWorkers, ownEvents) {
+  const grouped = new Map();
+  for (const event of ownEvents) {
+    const key = `${event.workerId}|${event.localDate}`;
+    if (!grouped.has(key)) grouped.set(key, []);
+    grouped.get(key).push(event);
+  }
+  const report = [...grouped.values()].map(group => {
+    group.sort((a, b) => a.occurredAt.localeCompare(b.occurredAt));
+    const first = group[0], last = group[group.length - 1];
+    return { workerId: first.workerId, name: first.workerName, cedula: first.cedula, date: first.localDate, entry: first.type === 'entrada' ? first.occurredAt : '', exit: last.type === 'salida' ? last.occurredAt : '', hours: group.length === 2 && first.type === 'entrada' && last.type === 'salida' ? (Date.parse(last.occurredAt) - Date.parse(first.occurredAt)) / 3600000 : '', status: group.length === 2 && first.type === 'entrada' && last.type === 'salida' ? 'Completo' : 'Incompleto' };
+  });
+  const existingKeys = new Set(report.map(item => `${item.workerId}|${item.date}`));
+  for (const worker of activeWorkers) {
+    const key = `${worker.id}|${localDate()}`;
+    if (!existingKeys.has(key)) report.push({ workerId: worker.id, name: worker.name, cedula: worker.cedula, date: localDate(), entry: '', exit: '', hours: '', status: 'Sin registro' });
+  }
+  return report.sort((a, b) => b.date.localeCompare(a.date) || a.name.localeCompare(b.name));
+}
 
 async function digestPassword(password, salt) {
   const material = await crypto.subtle.importKey('raw', utf8(password), 'PBKDF2', false, ['deriveBits']);
@@ -58,27 +79,43 @@ async function sheets(env, path, init = {}) {
   return result;
 }
 async function rows(env, tab) {
+  const cached = rowCache.get(tab);
+  if (cached?.value && cached.expires > Date.now()) return cached.value;
+  if (cached?.pending) return cached.pending;
+  const pending = (async () => {
   const result = await sheets(env, `/values/${encodeURIComponent(`${tab}!A1:Z`)}`);
   const values = result.values || [];
-  return values.slice(1).map(row => Object.fromEntries(SHEETS[tab].map((key, i) => [key, row[i] ?? ''])));
+    return values.slice(1).map(row => Object.fromEntries(SHEETS[tab].map((key, i) => [key, row[i] ?? ''])));
+  })();
+  rowCache.set(tab, { pending });
+  try {
+    const value = await pending;
+    rowCache.set(tab, { value, expires: Date.now() + ROW_CACHE_TTL_MS });
+    return value;
+  } catch (error) {
+    rowCache.delete(tab);
+    throw error;
+  }
 }
 async function append(env, tab, record) {
   const row = SHEETS[tab].map(key => record[key] ?? '');
-  return sheets(env, `/values/${encodeURIComponent(`${tab}!A:Z`)}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, { method: 'POST', body: JSON.stringify({ values: [row] }) });
+  const result = await sheets(env, `/values/${encodeURIComponent(`${tab}!A:Z`)}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, { method: 'POST', body: JSON.stringify({ values: [row] }) });
+  rowCache.delete(tab);
+  return result;
 }
 async function requireSheets(env) {
   const required = ['GOOGLE_SERVICE_ACCOUNT_EMAIL', 'GOOGLE_PRIVATE_KEY', 'GOOGLE_SHEET_ID', 'SESSION_SECRET'];
   const missing = required.filter(name => !env[name]);
   if (missing.length) throw new Error(`Faltan variables de producción en Cloudflare: ${missing.join(', ')}.`);
-  const columns = await sheets(env, `/values/${encodeURIComponent('Users!K1:L1')}`);
-  if (columns.values?.[0]?.[0] !== 'cedula' || columns.values?.[0]?.[1] !== 'canScan') {
-    await sheets(env, `/values/${encodeURIComponent('Users!K1:L1')}?valueInputOption=RAW`, { method: 'PUT', body: JSON.stringify({ values: [['cedula', 'canScan']] }) });
-  }
+}
+async function ensureUserColumns(env) {
+  await sheets(env, `/values/${encodeURIComponent('Users!K1:L1')}?valueInputOption=RAW`, { method: 'PUT', body: JSON.stringify({ values: [['cedula', 'canScan']] }) });
 }
 
 function normalizeCedula(value) { return String(value || '').trim().replace(/\s+/g, ''); }
 
 async function updateUserAccess(env, targetId, cedula, canScan) {
+  await ensureUserColumns(env);
   const result = await sheets(env, `/values/${encodeURIComponent('Users!A1:L')}`);
   const values = result.values || [];
   const rowIndex = values.findIndex((row, index) => index > 0 && row[0] === targetId);
@@ -86,6 +123,7 @@ async function updateUserAccess(env, targetId, cedula, canScan) {
   await sheets(env, `/values/${encodeURIComponent(`Users!K${rowIndex + 1}:L${rowIndex + 1}`)}?valueInputOption=RAW`, {
     method: 'PUT', body: JSON.stringify({ values: [[cedula, canScan ? 'true' : 'false']] })
   });
+  rowCache.delete('Users');
   return true;
 }
 
@@ -132,6 +170,7 @@ async function api(request, env) {
       const cedula = normalizeCedula(body.cedula);
       const password = String(body.password || '');
       if (!name || !entityName || !cedula || password.length < 10) return fail('Completa los datos. La contraseña debe tener al menos 10 caracteres.');
+      await ensureUserColumns(env);
       const entityId = id();
       const salt = b64(crypto.getRandomValues(new Uint8Array(16)));
       const user = { id: id(), entityId, entityName, name, email: '', passwordHash: await digestPassword(password, salt), salt, role: 'admin', createdAt: new Date().toISOString(), active: 'true', cedula, canScan: 'true' };
@@ -149,6 +188,7 @@ async function api(request, env) {
       const activeEntities = entities.filter(item => item.id && item.name);
       if (activeEntities.length !== 1) return fail('La entidad debe estar configurada antes de permitir el registro. Contacta al administrador.', 409);
       const entity = activeEntities[0];
+      await ensureUserColumns(env);
       if (users.some(item => normalizeCedula(item.cedula) === cedula && item.active !== 'false')) return fail('Ya existe una cuenta con esa cédula.', 409);
       const existingWorker = workers.find(item => item.entityId === entity.id && item.cedula === cedula && item.active !== 'false');
       if (existingWorker && users.some(item => item.id === existingWorker.id && item.active !== 'false')) return fail('Ya existe una cuenta activa con esa cédula.', 409);
@@ -188,6 +228,19 @@ async function api(request, env) {
     }
     if (user.role !== 'admin' && path !== 'my-qr' && path !== 'me' && !(user.canScan && request.method === 'POST' && path === 'scan')) return fail('Tu cuenta solo permite consultar su QR personal.', 403);
     if (user.role !== 'admin' && (path === 'users' || path.startsWith('users/') || path === 'workers' || path.startsWith('workers/') || path === 'events' || path === 'export')) return fail('Solo el administrador puede consultar o cambiar esta información.', 403);
+
+    if (request.method === 'GET' && path === 'dashboard' && user.role === 'admin') {
+      const [workers, events, users] = await Promise.all([rows(env, 'Workers'), rows(env, 'Events'), rows(env, 'Users')]);
+      const activeWorkers = workers.filter(item => item.entityId === user.entityId && item.active !== 'false');
+      const ownEvents = events.filter(item => item.entityId === user.entityId);
+      const activeUsers = users.filter(item => item.entityId === user.entityId && item.active !== 'false');
+      return json({
+        workers: activeWorkers.map(({ qrToken, ...worker }) => worker),
+        events: ownEvents.sort((a, b) => b.occurredAt.localeCompare(a.occurredAt)),
+        report: attendanceReport(activeWorkers, ownEvents),
+        users: activeUsers.map(({ id, name, role, createdAt, cedula, canScan }) => ({ id, name, role, createdAt, cedula: cedula || '', canScan: role === 'admin' || canScan === 'true' }))
+      });
+    }
 
     if (request.method === 'GET' && path === 'workers') {
       const list = await rows(env, 'Workers');
@@ -249,16 +302,7 @@ async function api(request, env) {
       const [workers, events] = await Promise.all([rows(env, 'Workers'), rows(env, 'Events')]);
       const activeWorkers = workers.filter(w => w.entityId === user.entityId && w.active !== 'false');
       const ownEvents = events.filter(e => e.entityId === user.entityId);
-      const grouped = new Map();
-      for (const e of ownEvents) { const k = `${e.workerId}|${e.localDate}`; if (!grouped.has(k)) grouped.set(k, []); grouped.get(k).push(e); }
-      const report = [...grouped.values()].map(group => {
-        group.sort((a,b) => a.occurredAt.localeCompare(b.occurredAt));
-        const first = group[0], last = group[group.length - 1];
-        return { workerId: first.workerId, name: first.workerName, cedula: first.cedula, date: first.localDate, entry: first.type === 'entrada' ? first.occurredAt : '', exit: last.type === 'salida' ? last.occurredAt : '', hours: group.length === 2 && first.type === 'entrada' && last.type === 'salida' ? (Date.parse(last.occurredAt) - Date.parse(first.occurredAt)) / 3600000 : '', status: group.length === 2 && first.type === 'entrada' && last.type === 'salida' ? 'Completo' : 'Incompleto' };
-      });
-      const existingKeys = new Set(report.map(r => `${r.workerId}|${r.date}`));
-      for (const w of activeWorkers) { const k = `${w.id}|${localDate()}`; if (!existingKeys.has(k)) report.push({ workerId:w.id, name:w.name, cedula:w.cedula, date:localDate(), entry:'', exit:'', hours:'', status:'Sin registro' }); }
-      return json(report.sort((a,b) => b.date.localeCompare(a.date) || a.name.localeCompare(b.name)));
+      return json(attendanceReport(activeWorkers, ownEvents));
     }
     return fail('Ruta no encontrada.', 404);
   } catch (error) {
