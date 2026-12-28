@@ -66,7 +66,9 @@ async function append(env, tab, record) {
   return sheets(env, `/values/${encodeURIComponent(`${tab}!A:Z`)}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, { method: 'POST', body: JSON.stringify({ values: [row] }) });
 }
 async function requireSheets(env) {
-  if (!env.GOOGLE_SERVICE_ACCOUNT_EMAIL || !env.GOOGLE_PRIVATE_KEY || !env.GOOGLE_SHEET_ID || !env.SESSION_SECRET || !env.BOOTSTRAP_SETUP_KEY) throw new Error('Falta configurar uno o más secretos requeridos en Cloudflare.');
+  const required = ['GOOGLE_SERVICE_ACCOUNT_EMAIL', 'GOOGLE_PRIVATE_KEY', 'GOOGLE_SHEET_ID', 'SESSION_SECRET'];
+  const missing = required.filter(name => !env[name]);
+  if (missing.length) throw new Error(`Faltan variables de producción en Cloudflare: ${missing.join(', ')}.`);
 }
 
 async function makeSession(user, env) {
@@ -103,6 +105,7 @@ async function api(request, env) {
       return json({ ok: true, setupAvailable: activeUsers.length === 0, registrationAvailable: activeUsers.length > 0 && activeEntities.length === 1 });
     }
     if (request.method === 'POST' && path === 'setup') {
+      if (!env.BOOTSTRAP_SETUP_KEY) return fail('Falta configurar BOOTSTRAP_SETUP_KEY en Cloudflare.', 500);
       const [users, body] = await Promise.all([rows(env, 'Users'), request.json()]);
       if (users.some(u => u.active !== 'false')) return fail('La configuración inicial ya fue completada.', 409);
       if (String(body.setupKey || '') !== env.BOOTSTRAP_SETUP_KEY) return fail('La clave inicial no es correcta.', 403);
