@@ -46,3 +46,6 @@ body{background:#f2f7fa}
 .badge{background:#e5f2f8;color:#075e82}
 .metric{background:#eef5f9}
 #toast{background:#07577d}
+
+.scan-confirmation{margin:0 0 18px;padding:13px 15px;border:1px solid #b9dce9;border-radius:11px;background:#eaf6fb;color:#075e82;font-size:13px;font-weight:700;line-height:1.5}
+.scan-confirmation[hidden]{display:none}
