@@ -5,6 +5,16 @@ const SHEETS = {
   Entities: ['id','name','createdAt']
 };
 
+function privateKeyBytes(value) {
+  const text = String(value || '').trim().replace(/\\r?\\n/g, '\n');
+  const match = text.match(/-----BEGIN PRIVATE KEY-----([\s\S]*?)-----END PRIVATE KEY-----/);
+  if (!match) throw new Error('GOOGLE_PRIVATE_KEY debe contener un bloque PEM completo de Google.');
+  const encoded = match[1].replace(/[^A-Za-z0-9+/=]/g, '');
+  if (!encoded || encoded.length % 4 === 1) throw new Error('GOOGLE_PRIVATE_KEY está incompleta o tiene un formato inválido.');
+  try { return Uint8Array.from(atob(encoded), c => c.charCodeAt(0)); }
+  catch { throw new Error('GOOGLE_PRIVATE_KEY no contiene una clave PEM válida. Copia el valor private_key completo del JSON.'); }
+}
+
 let tokenCache;
 
 function json(data, status = 200) {
@@ -29,8 +39,7 @@ async function accessToken(env) {
   const header = b64(utf8(JSON.stringify({ alg: 'RS256', typ: 'JWT' })));
   const claim = b64(utf8(JSON.stringify({ iss: env.GOOGLE_SERVICE_ACCOUNT_EMAIL, scope: 'https://www.googleapis.com/auth/spreadsheets', aud: 'https://oauth2.googleapis.com/token', iat: now, exp: now + 3600 })));
   const unsigned = `${header}.${claim}`;
-  const pem = env.GOOGLE_PRIVATE_KEY.replace(/\\n/g, '\n').replace(/-----BEGIN PRIVATE KEY-----|-----END PRIVATE KEY-----|\s/g, '');
-  const binary = Uint8Array.from(atob(pem), c => c.charCodeAt(0));
+  const binary = privateKeyBytes(env.GOOGLE_PRIVATE_KEY);
   const key = await crypto.subtle.importKey('pkcs8', binary, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);
   const sig = b64(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, utf8(unsigned)));
   const response = await fetch('https://oauth2.googleapis.com/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion: `${unsigned}.${sig}` }) });
@@ -88,7 +97,10 @@ async function api(request, env) {
     await requireSheets(env);
     if (request.method === 'GET' && path === 'health') {
       const users = await rows(env, 'Users');
-      return json({ ok: true, setupAvailable: !users.some(u => u.active !== 'false') });
+      const entities = await rows(env, 'Entities');
+      const activeUsers = users.filter(u => u.active !== 'false');
+      const activeEntities = entities.filter(entity => entity.id && entity.name);
+      return json({ ok: true, setupAvailable: activeUsers.length === 0, registrationAvailable: activeUsers.length > 0 && activeEntities.length === 1 });
     }
     if (request.method === 'POST' && path === 'setup') {
       const [users, body] = await Promise.all([rows(env, 'Users'), request.json()]);
@@ -106,6 +118,28 @@ async function api(request, env) {
       await append(env, 'Users', user);
       return json({ token: await makeSession(user, env), user: { name, email, role: 'admin', entityName } }, 201);
     }
+    if (request.method === 'POST' && path === 'register') {
+      const body = await request.json();
+      const name = String(body.name || '').trim();
+      const cedula = String(body.cedula || '').trim();
+      const email = String(body.email || '').trim().toLowerCase();
+      const password = String(body.password || '');
+      if (!name || !cedula || !email || password.length < 10) return fail('Completa todos los datos. La contraseña debe tener al menos 10 caracteres.');
+      const [users, workers, entities] = await Promise.all([rows(env, 'Users'), rows(env, 'Workers'), rows(env, 'Entities')]);
+      const activeEntities = entities.filter(item => item.id && item.name);
+      if (activeEntities.length !== 1) return fail('La entidad debe estar configurada antes de permitir el registro. Contacta al administrador.', 409);
+      const entity = activeEntities[0];
+      if (users.some(item => item.email.toLowerCase() === email && item.active !== 'false')) return fail('Ese correo ya está registrado.', 409);
+      const existingWorker = workers.find(item => item.entityId === entity.id && item.cedula === cedula && item.active !== 'false');
+      if (existingWorker && users.some(item => item.id === existingWorker.id && item.active !== 'false')) return fail('Ya existe una cuenta activa con esa cédula.', 409);
+      const userId = existingWorker?.id || id();
+      const salt = b64(crypto.getRandomValues(new Uint8Array(16)));
+      const worker = existingWorker || { id: userId, entityId: entity.id, name, cedula, qrToken: id(), createdAt: new Date().toISOString(), active: 'true' };
+      const user = { id: userId, entityId: entity.id, entityName: entity.name, name: worker.name, email, passwordHash: await digestPassword(password, salt), salt, role: 'worker', createdAt: new Date().toISOString(), active: 'true' };
+      if (!existingWorker) await append(env, 'Workers', worker);
+      await append(env, 'Users', user);
+      return json({ token: await makeSession(user, env), user: { name: user.name, email, role: 'worker', entityName: entity.name } }, 201);
+    }
     if (request.method === 'POST' && path === 'login') {
       const body = await request.json();
       const email = String(body.email || '').trim().toLowerCase();
@@ -116,6 +150,11 @@ async function api(request, env) {
     const user = await currentUser(request, env);
     if (!user) return fail('Inicia sesión para continuar.', 401);
     if (request.method === 'GET' && path === 'me') return json({ name: user.name, email: user.email, role: user.role, entityName: user.entityName });
+    if (request.method === 'GET' && path === 'my-qr') {
+      const worker = (await rows(env, 'Workers')).find(item => item.id === user.sub && item.entityId === user.entityId && item.active !== 'false');
+      return worker ? json({ token: worker.qrToken, name: worker.name, cedula: worker.cedula }) : fail('No encontramos un QR asociado a tu cuenta.', 404);
+    }
+    if (user.role === 'worker' && path !== 'my-qr' && path !== 'me') return fail('Tu cuenta solo permite consultar tu QR personal.', 403);
     if (user.role !== 'admin' && (path === 'users' || path.startsWith('workers') || path === 'export')) return fail('No tienes permiso para administrar estos datos.', 403);
 
     if (request.method === 'GET' && path === 'workers') {
@@ -196,4 +235,3 @@ export default {
     return env.ASSETS.fetch(request);
   }
 };
-
