@@ -226,6 +226,25 @@ async function updateUserAccess(env, targetId, cedula, canScan) {
   return true;
 }
 
+async function setWorkerActive(env, workerId, active) {
+  const [workerResult, userResult] = await Promise.all([
+    sheets(env, `/values/${encodeURIComponent('Workers!A1:G')}`),
+    sheets(env, `/values/${encodeURIComponent('Users!A1:N')}`)
+  ]);
+  const workerRows = workerResult.values || [], userRows = userResult.values || [];
+  const workerIndex = workerRows.findIndex((row, index) => index > 0 && row[0] === workerId);
+  if (workerIndex < 1) return false;
+  const workerSheetRow = workerIndex + 1, flag = active ? 'true' : 'false';
+  await sheets(env, `/values/${encodeURIComponent(`Workers!G${workerSheetRow}:G${workerSheetRow}`)}?valueInputOption=RAW`, { method: 'PUT', body: JSON.stringify({ values: [[flag]] }) });
+  const userIndex = userRows.findIndex((row, index) => index > 0 && row[0] === workerId);
+  if (userIndex > 0) {
+    const userSheetRow = userIndex + 1;
+    await sheets(env, `/values/${encodeURIComponent(`Users!J${userSheetRow}:J${userSheetRow}`)}?valueInputOption=RAW`, { method: 'PUT', body: JSON.stringify({ values: [[flag]] }) });
+  }
+  rowCache.delete('Workers'); rowCache.delete('Users');
+  return true;
+}
+
 async function makeSession(user, env) {
   const payload = b64(utf8(JSON.stringify({ sub: user.id, entityId: user.entityId, name: user.name, email: user.email, cedula: user.cedula, role: user.role, canScan: user.role === 'admin' || user.canScan === 'true', exp: Date.now() + 12 * 60 * 60 * 1000 })));
   const key = await hmacKey(env.SESSION_SECRET);
@@ -384,15 +403,16 @@ async function api(request, env) {
       const activeUsers = users.filter(item => item.entityId === user.entityId && item.active !== 'false');
       const admins = activeUsers.filter(item => item.role === 'admin');
       const isAdminWorker = item => admins.some(admin => admin.id === item.id || (admin.cedula && normalizeCedula(admin.cedula) === normalizeCedula(item.cedula)));
-      const activeWorkers = workers.filter(item => item.entityId === user.entityId && item.active !== 'false' && !isAdminWorker(item));
+      const allWorkers = workers.filter(item => item.entityId === user.entityId && !isAdminWorker(item));
+      const activeWorkers = allWorkers.filter(item => item.active !== 'false');
       const adminWorkerIds = new Set(workers.filter(isAdminWorker).map(item => item.id));
       const ownEvents = events.filter(item => item.entityId === user.entityId && !adminWorkerIds.has(item.workerId));
       const adminIds = new Set(admins.map(item => item.id));
       const displayEvents = ownEvents.map(item => adminIds.has(item.operatorId) ? { ...item, operatorName: 'Administrador' } : item);
       return json({
-        workers: activeWorkers.map(({ qrToken, ...worker }) => worker),
+        workers: allWorkers.map(({ qrToken, ...worker }) => worker),
         events: displayEvents.sort((a, b) => b.occurredAt.localeCompare(a.occurredAt)),
-        report: attendanceReport(activeWorkers, ownEvents),
+        report: attendanceReport(allWorkers, ownEvents),
         users: activeUsers.map(({ id, name, role, createdAt, cedula, canScan, resetRequestedAt, resetRequestStatus }) => ({ id, name, role, createdAt, cedula: cedula || '', canScan: role === 'admin' || canScan === 'true', resetRequestedAt: resetRequestedAt || '', resetRequestStatus: resetRequestStatus || '' }))
       });
     }
@@ -404,14 +424,27 @@ async function api(request, env) {
     }
     if (request.method === 'POST' && path === 'workers') {
       const body = await request.json();
-      const name = String(body.name || '').trim(), cedula = String(body.cedula || '').trim();
-      if (!name || !cedula) return fail('Nombre y cédula son obligatorios.');
+      const name = String(body.name || '').trim(), cedula = normalizeCedula(body.cedula), password = String(body.password || '');
+      if (!name || !cedula || password.length < 10) return fail('Completa nombre y cédula. La contraseña del usuario debe tener al menos 10 caracteres.');
       if (!await verifyAdminPassword(env, user, body.adminPassword)) return fail('Confirma la contraseña del administrador para agregar trabajadores.', 403);
-      const list = await rows(env, 'Workers');
-      if (list.some(w => w.entityId === user.entityId && w.cedula === cedula && w.active !== 'false')) return fail('Ya existe una persona activa con esa cédula.', 409);
-      const worker = { id: id(), entityId: user.entityId, name, cedula, qrToken: id(), createdAt: new Date().toISOString(), active: 'true' };
+      const [list, users] = await Promise.all([rows(env, 'Workers'), rows(env, 'Users')]);
+      if (list.some(w => w.entityId === user.entityId && normalizeCedula(w.cedula) === cedula && w.active !== 'false') || users.some(account => account.entityId === user.entityId && normalizeCedula(account.cedula) === cedula && account.active !== 'false')) return fail('Ya existe una cuenta activa con esa cédula.', 409);
+      const workerId = id(), salt = b64(crypto.getRandomValues(new Uint8Array(16)));
+      const worker = { id: workerId, entityId: user.entityId, name, cedula, qrToken: id(), createdAt: new Date().toISOString(), active: 'true' };
+      const account = { id: workerId, entityId: user.entityId, entityName: user.entityName, name, email: '', passwordHash: await digestPassword(password, salt), salt, role: 'worker', createdAt: new Date().toISOString(), active: 'true', cedula, canScan: 'false', resetRequestedAt: '', resetRequestStatus: '' };
       await append(env, 'Workers', worker);
-      return json({ id: worker.id, name, cedula, qrToken: worker.qrToken }, 201);
+      await append(env, 'Users', account);
+      return json({ id: worker.id, name, cedula, active: true, qrToken: worker.qrToken }, 201);
+    }
+    if (request.method === 'PUT' && path.startsWith('workers/') && path.endsWith('/status') && user.role === 'admin') {
+      const workerId = path.split('/')[1];
+      const body = await request.json();
+      if (!await verifyAdminPassword(env, user, body.adminPassword)) return fail('Confirma la contraseña del administrador para cambiar el estado.', 403);
+      if (typeof body.active !== 'boolean') return fail('Indica si la cuenta debe quedar activa o inactiva.');
+      const worker = (await rows(env, 'Workers')).find(item => item.id === workerId && item.entityId === user.entityId);
+      if (!worker) return fail('No se encontró el trabajador.', 404);
+      const changed = await setWorkerActive(env, workerId, body.active);
+      return changed ? json({ id: workerId, active: body.active }) : fail('No se pudo actualizar el estado del trabajador.', 500);
     }
     if (request.method === 'GET' && path.startsWith('workers/') && path.endsWith('/qr')) {
       const workerId = path.split('/')[1];
