@@ -149,3 +149,8 @@ body{background:#f2f7fa}
 .toggle-worker-status.danger:hover{background:#ffe4e1}
 @media(max-width:700px){.toggle-worker-status{width:100%}}
 .worker-row-actions{display:flex;flex-direction:column;gap:7px;min-width:120px}.create-worker-account{min-height:36px;padding:7px 10px;border-radius:9px;font-size:12px;white-space:nowrap}
+
+.danger{border:0;background:#b9382c;color:#fff;font-weight:750;padding:10px 14px;border-radius:10px}
+.danger:hover{background:#962d24}
+.delete-attendance{min-height:35px;padding:7px 11px;font-size:12px;white-space:nowrap}
+@media(max-width:700px){.delete-attendance{min-height:38px}}
