@@ -148,3 +148,4 @@ body{background:#f2f7fa}
 .toggle-worker-status.danger{background:#fff1ef;color:#a83228;border:1px solid #f1c9c5}
 .toggle-worker-status.danger:hover{background:#ffe4e1}
 @media(max-width:700px){.toggle-worker-status{width:100%}}
+.worker-row-actions{display:flex;flex-direction:column;gap:7px;min-width:120px}.create-worker-account{min-height:36px;padding:7px 10px;border-radius:9px;font-size:12px;white-space:nowrap}
