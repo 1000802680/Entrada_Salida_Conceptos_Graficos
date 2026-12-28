@@ -140,3 +140,11 @@ body{background:#f2f7fa}
 .schedule-actions{display:flex;flex-wrap:wrap;gap:12px;margin-top:22px}
 .schedule-actions button{min-height:46px}
 @media(max-width:700px){.schedule-grid{grid-template-columns:1fr}.schedule-badge{white-space:normal}.saturday-times{margin-left:0}.schedule-option p{margin-left:0}.schedule-actions button{width:100%}}
+
+.status-pill{display:inline-flex;align-items:center;border-radius:999px;padding:6px 10px;font-size:12px;font-weight:800}
+.status-active{background:#e2f4eb;color:#18734a}
+.status-inactive{background:#fce9e7;color:#a53a31}
+.toggle-worker-status{min-height:38px;padding:8px 13px;border-radius:10px;white-space:nowrap}
+.toggle-worker-status.danger{background:#fff1ef;color:#a83228;border:1px solid #f1c9c5}
+.toggle-worker-status.danger:hover{background:#ffe4e1}
+@media(max-width:700px){.toggle-worker-status{width:100%}}
