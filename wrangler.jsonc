@@ -1,11 +1,16 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "control-asistencia-qr",
+  "name": "entrada-salida-conceptos-graficos",
   "main": "src/worker.js",
   "compatibility_date": "2026-12-01",
+  "vars": {
+    "GOOGLE_SERVICE_ACCOUNT_EMAIL": "asistencia-sheets@elated-channel-451216-a5.iam.gserviceaccount.com",
+    "GOOGLE_SHEET_ID": "1nZniKcg2vDujjLXupG9hjbE8z9yrALCoTzl_s6HyiMs"
+  },
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application"
   }
 }
+
