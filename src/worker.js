@@ -259,7 +259,9 @@ async function api(request, env) {
       const worker = (await rows(env, 'Workers')).find(item => item.entityId === user.entityId && item.active !== 'false' && (item.id === user.sub || (user.cedula && normalizeCedula(item.cedula) === normalizeCedula(user.cedula))));
       if (!worker) return fail('No encontramos un QR asociado a tu cuenta.', 404);
       const events = (await rows(env, 'Events')).filter(item => item.entityId === user.entityId);
-      return json({ token: worker.qrToken, name: worker.name, cedula: worker.cedula, attendance: personalAttendance(events, worker) });
+      const workerEvents = events.filter(item => item.workerId === worker.id || normalizeCedula(item.cedula) === normalizeCedula(worker.cedula)).sort((a, b) => a.occurredAt.localeCompare(b.occurredAt));
+      const latest = workerEvents.at(-1);
+      return json({ token: worker.qrToken, name: worker.name, cedula: worker.cedula, attendance: personalAttendance(events, worker), latestEvent: latest ? { id: latest.id || `${latest.type}:${latest.occurredAt}`, type: latest.type, occurredAt: latest.occurredAt } : null });
     }
     if (user.role !== 'admin' && path !== 'my-qr' && path !== 'me' && !(user.canScan && request.method === 'POST' && path === 'scan')) return fail('Tu cuenta solo permite consultar su QR personal.', 403);
     if (user.role !== 'admin' && (path === 'users' || path.startsWith('users/') || path === 'workers' || path.startsWith('workers/') || path === 'events' || path === 'export')) return fail('Solo el administrador puede consultar o cambiar esta información.', 403);
