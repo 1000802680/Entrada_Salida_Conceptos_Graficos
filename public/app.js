@@ -1,6 +1,8 @@
 const app = document.querySelector('#app');
 const toastNode = document.querySelector('#toast');
-const state = { token: localStorage.getItem('attendance_token'), user: null, tab: 'scan', workers: [], events: [], users: [], report: [], scanner: null, cameraDevices: [], scanBusy: false, myQr: null };
+// Session tokens stay isolated per browser tab instead of being shared across accounts.
+localStorage.removeItem('attendance_token');
+const state = { token: sessionStorage.getItem('attendance_token'), user: null, tab: 'scan', workers: [], events: [], users: [], report: [], scanner: null, cameraDevices: [], scanBusy: false, myQr: null };
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmtTime = value => value ? new Intl.DateTimeFormat('es-CO',{timeZone:'America/Bogota',hour:'2-digit',minute:'2-digit'}).format(new Date(value)) : '—';
 const fmtDate = value => value ? new Intl.DateTimeFormat('es-CO',{timeZone:'America/Bogota',year:'numeric',month:'short',day:'numeric'}).format(new Date(`${value}T12:00:00-05:00`)) : '—';
@@ -12,8 +14,8 @@ async function api(path, options={}){
   if(!response.ok)throw new Error(data.error||'No se pudo completar la solicitud.');
   return data;
 }
-function setSession(data){state.token=data.token;state.user=data.user;localStorage.setItem('attendance_token',data.token)}
-function logout(){state.token=null;state.user=null;localStorage.removeItem('attendance_token');stopScanner();render()}
+function setSession(data){state.token=data.token;state.user=data.user;sessionStorage.setItem('attendance_token',data.token)}
+function logout(){state.token=null;state.user=null;sessionStorage.removeItem('attendance_token');stopScanner();render()}
 async function render(){
   try{
     if(!state.token){const status=await api('health');renderAuth(status.setupAvailable,status.registrationAvailable);return}
