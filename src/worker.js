@@ -28,7 +28,7 @@ function localDate(date = new Date()) { return new Intl.DateTimeFormat('en-CA', 
 
 async function digestPassword(password, salt) {
   const material = await crypto.subtle.importKey('raw', utf8(password), 'PBKDF2', false, ['deriveBits']);
-  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt: utf8(salt), iterations: 210000, hash: 'SHA-256' }, material, 256);
+  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt: utf8(salt), iterations: 100000, hash: 'SHA-256' }, material, 256);
   return b64(bits);
 }
 async function hmacKey(secret) { return crypto.subtle.importKey('raw', utf8(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']); }
