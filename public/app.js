@@ -181,7 +181,7 @@ function filteredReport(){
   const from=document.querySelector('#report-from')?.value||'',to=document.querySelector('#report-to')?.value||'',worker=document.querySelector('#report-worker')?.value||'',query=(document.querySelector('#report-search')?.value||'').trim().toLowerCase();
   return state.report.filter(row=>(!from||row.date>=from)&&(!to||row.date<=to)&&(!worker||row.workerId===worker)&&(!query||`${row.name} ${row.cedula} ${row.date} ${row.status}`.toLowerCase().includes(query)));
 }
-function reportTable(report){if(!report.length)return '<div class="empty">No hay datos para mostrar.</div>';return `<div class="table-wrap"><table id="report-table"><thead><tr><th>Fecha</th><th>Trabajador</th><th>Cédula</th><th>Entrada</th><th>Salida</th><th>Tiempo trabajado</th><th>Estado</th></tr></thead><tbody>${report.map(r=>`<tr><td>${fmtDate(r.date)}</td><td>${esc(r.name)}</td><td>${esc(r.cedula)}</td><td>${fmtTime(r.entry)}</td><td>${fmtTime(r.exit)}</td><td>${durationText(r.entry,r.exit)}</td><td><span class="badge ${r.status==='Completo'?'':'incomplete'}">${esc(r.status)}</span></td></tr>`).join('')}</tbody></table></div>`}
+function reportTable(report){if(!report.length)return '<div class="empty">No hay datos para mostrar.</div>';return `<div class="table-wrap"><table id="report-table"><thead><tr><th>Fecha</th><th>Trabajador</th><th>Cédula</th><th>Entrada</th><th>Salida</th><th>Tiempo trabajado</th><th>Estado</th><th>Acción</th></tr></thead><tbody>${report.map(r=>{const hasEvents=Boolean(r.entry||r.exit);return `<tr><td>${fmtDate(r.date)}</td><td>${esc(r.name)}</td><td>${esc(r.cedula)}</td><td>${fmtTime(r.entry)}</td><td>${fmtTime(r.exit)}</td><td>${durationText(r.entry,r.exit)}</td><td><span class="badge ${r.status==='Completo'?'':'incomplete'}">${esc(r.status)}</span></td><td>${hasEvents?`<button class="danger delete-attendance" type="button" data-worker-id="${esc(r.workerId)}" data-date="${esc(r.date)}" data-name="${esc(r.name)}">Eliminar</button>`:'<span class="muted">—</span>'}</td></tr>`}).join('')}</tbody></table></div>`}
 function bindView(){
   if(state.tab==='qr'&&state.myQr){if(window.QRCode)new QRCode(document.querySelector('#my-qr-code'),{text:state.myQr.token,width:240,height:240,correctLevel:QRCode.CorrectLevel.M});else document.querySelector('#my-qr-code').textContent=state.myQr.token;document.querySelector('#print-my-qr').onclick=()=>window.print()}
   if(state.tab==='scan'){
@@ -201,11 +201,21 @@ function bindView(){
   if(state.tab==='reminders'){bindReminderSettings()}
   if(state.tab==='report'){
     document.querySelector('#download-csv').onclick=downloadCsv;
-    const refresh=()=>{document.querySelector('#report-results').innerHTML=reportTable(filteredReport())};
+    const refresh=()=>{document.querySelector('#report-results').innerHTML=reportTable(filteredReport());bindReportDeleteButtons()};
     ['#report-from','#report-to','#report-worker'].forEach(selector=>document.querySelector(selector).addEventListener('change',refresh));
     document.querySelector('#report-search').addEventListener('input',refresh);
     document.querySelector('#clear-report-filters').onclick=()=>{document.querySelector('#report-from').value='';document.querySelector('#report-to').value='';document.querySelector('#report-worker').value='';document.querySelector('#report-search').value='';refresh()};
+    bindReportDeleteButtons();
   }
+}
+function bindReportDeleteButtons(){document.querySelectorAll('.delete-attendance').forEach(button=>button.onclick=()=>showDeleteAttendanceConfirmation(button.dataset.workerId,button.dataset.date,button.dataset.name))}
+function showDeleteAttendanceConfirmation(workerId,date,name){
+  const modal=document.createElement('div');modal.className='qr-modal admin-action-modal';
+  modal.innerHTML='<section class="qr-card reset-password-card admin-confirm-card" role="dialog" aria-modal="true"><div class="eyebrow">Eliminar asistencia</div><h2>¿Eliminar este registro?</h2><div id="attendance-delete-confirm-step"><p class="muted">Se borrarán la entrada y salida guardadas de '+esc(name)+' del '+fmtDate(date)+'. Esta acción no se puede deshacer.</p><div class="confirm-actions"><button class="primary" id="attendance-delete-yes" type="button">Sí, continuar</button><button class="secondary" id="attendance-delete-no" type="button">No, cancelar</button></div></div><div id="attendance-delete-password-step" hidden><p class="muted">Confirma con la contraseña del administrador.</p><div id="attendance-delete-error"></div><form id="attendance-delete-form" class="form"><label class="field">Contraseña del administrador<input name="adminPassword" type="password" required autocomplete="current-password"></label><div class="modal-actions"><button class="danger" type="submit">Eliminar registro</button><button class="secondary" id="attendance-delete-cancel" type="button">Cancelar</button></div></form></div></section>';
+  document.body.append(modal);const close=()=>modal.remove();
+  modal.querySelector('#attendance-delete-no').onclick=close;modal.querySelector('#attendance-delete-cancel').onclick=close;modal.onclick=e=>{if(e.target===modal)close()};
+  modal.querySelector('#attendance-delete-yes').onclick=()=>{modal.querySelector('#attendance-delete-confirm-step').hidden=true;modal.querySelector('#attendance-delete-password-step').hidden=false;modal.querySelector('[name="adminPassword"]').focus()};
+  modal.querySelector('#attendance-delete-form').onsubmit=async e=>{e.preventDefault();const adminPassword=new FormData(e.currentTarget).get('adminPassword');try{const result=await api('attendance/'+encodeURIComponent(workerId)+'/'+encodeURIComponent(date),{method:'DELETE',body:JSON.stringify({adminPassword})});modal.remove();toast(`Registro eliminado (${result.deleted} evento(s)).`);await renderDashboard()}catch(error){modal.querySelector('#attendance-delete-error').innerHTML='<div class="error">'+esc(error.message)+'</div>'}};
 }
 function showAccessConfirmation(target,cedula,canScan){
   const modal=document.createElement('div');modal.className='qr-modal admin-action-modal';
