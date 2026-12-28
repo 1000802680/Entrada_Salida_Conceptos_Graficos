@@ -221,7 +221,7 @@ async function api(request, env) {
     const account = (await rows(env, 'Users')).find(item => item.id === session.sub && item.entityId === session.entityId && item.active !== 'false');
     if (!account) return fail('La cuenta ya no está activa. Inicia sesión nuevamente.', 401);
     const user = { ...session, name: account.name, email: account.email, cedula: account.cedula || session.cedula || '', role: account.role, canScan: account.role === 'admin' || account.canScan === 'true', entityName: account.entityName };
-    if (request.method === 'GET' && path === 'me') return json({ name: user.name, email: user.email, cedula: user.cedula, role: user.role, canScan: user.canScan, entityName: user.entityName });
+    if (request.method === 'GET' && path === 'me') return json({ id: user.sub, name: user.name, email: user.email, cedula: user.cedula, role: user.role, canScan: user.canScan, entityName: user.entityName });
     if (request.method === 'GET' && path === 'my-qr') {
       const worker = (await rows(env, 'Workers')).find(item => item.id === user.sub && item.entityId === user.entityId && item.active !== 'false');
       return worker ? json({ token: worker.qrToken, name: worker.name, cedula: worker.cedula }) : fail('No encontramos un QR asociado a tu cuenta.', 404);
