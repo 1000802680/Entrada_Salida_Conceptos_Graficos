@@ -410,7 +410,7 @@ async function api(request, env) {
       const adminIds = new Set(admins.map(item => item.id));
       const displayEvents = ownEvents.map(item => adminIds.has(item.operatorId) ? { ...item, operatorName: 'Administrador' } : item);
       return json({
-        workers: allWorkers.map(({ qrToken, ...worker }) => worker),
+        workers: allWorkers.map(({ qrToken, ...worker }) => ({ ...worker, hasAccount: users.some(account => account.id === worker.id) })),
         events: displayEvents.sort((a, b) => b.occurredAt.localeCompare(a.occurredAt)),
         report: attendanceReport(allWorkers, ownEvents),
         users: activeUsers.map(({ id, name, role, createdAt, cedula, canScan, resetRequestedAt, resetRequestStatus }) => ({ id, name, role, createdAt, cedula: cedula || '', canScan: role === 'admin' || canScan === 'true', resetRequestedAt: resetRequestedAt || '', resetRequestStatus: resetRequestStatus || '' }))
@@ -435,6 +435,20 @@ async function api(request, env) {
       await append(env, 'Workers', worker);
       await append(env, 'Users', account);
       return json({ id: worker.id, name, cedula, active: true, qrToken: worker.qrToken }, 201);
+    }
+    if (request.method === 'POST' && path.startsWith('workers/') && path.endsWith('/account') && user.role === 'admin') {
+      const workerId = path.split('/')[1], body = await request.json();
+      const password = String(body.password || '');
+      if (password.length < 10) return fail('La contraseña inicial debe tener al menos 10 caracteres.');
+      if (!await verifyAdminPassword(env, user, body.adminPassword)) return fail('Confirma la contraseña del administrador para crear el acceso.', 403);
+      const worker = (await rows(env, 'Workers')).find(item => item.id === workerId && item.entityId === user.entityId && item.active !== 'false');
+      if (!worker) return fail('Solo puedes crear acceso para un trabajador activo.', 404);
+      if ((await rows(env, 'Users')).some(account => account.id === workerId)) return fail('Este trabajador ya tiene una cuenta. Usa la opción de restablecer contraseña.', 409);
+      const salt = b64(crypto.getRandomValues(new Uint8Array(16)));
+      const account = { id: worker.id, entityId: worker.entityId, entityName: user.entityName, name: worker.name, email: '', passwordHash: await digestPassword(password, salt), salt, role: 'worker', createdAt: new Date().toISOString(), active: 'true', cedula: worker.cedula, canScan: 'false', resetRequestedAt: '', resetRequestStatus: '' };
+      await append(env, 'Users', account);
+      rowCache.delete('Users');
+      return json({ id: worker.id, hasAccount: true }, 201);
     }
     if (request.method === 'PUT' && path.startsWith('workers/') && path.endsWith('/status') && user.role === 'admin') {
       const workerId = path.split('/')[1];
