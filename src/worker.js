@@ -365,6 +365,13 @@ async function api(request, env) {
       const latest = workerEvents.at(-1);
       return json({ token: worker.qrToken, name: worker.name, cedula: worker.cedula, attendance: personalAttendance(events, worker), latestEvent: latest ? { id: latest.id || `${latest.type}:${latest.occurredAt}`, type: latest.type, occurredAt: latest.occurredAt } : null, reminderSettings: await getEntityReminderSettings(env, user.entityId) });
     }
+    if (request.method === 'GET' && path === 'scanner/activity' && user.role === 'worker' && user.canScan) {
+      const events = (await rows(env, 'Events')).filter(event => event.entityId === user.entityId)
+        .sort((a, b) => b.occurredAt.localeCompare(a.occurredAt))
+        .slice(0, 12)
+        .map(({ workerName, cedula, type, occurredAt, operatorName }) => ({ workerName, cedula, type, occurredAt, operatorName }));
+      return json({ events });
+    }
     if (user.role !== 'admin' && path !== 'my-qr' && path !== 'me' && !(user.canScan && request.method === 'POST' && path === 'scan')) return fail('Tu cuenta solo permite consultar su QR personal.', 403);
     if (user.role !== 'admin' && (path === 'users' || path.startsWith('users/') || path === 'workers' || path.startsWith('workers/') || path === 'events' || path === 'export')) return fail('Solo el administrador puede consultar o cambiar esta información.', 403);
 
