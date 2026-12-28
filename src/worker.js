@@ -417,6 +417,28 @@ async function api(request, env) {
       });
     }
 
+    if (request.method === 'DELETE' && path.startsWith('attendance/') && user.role === 'admin') {
+      const [, workerId, date] = path.split('/');
+      if (!workerId || !/^\d{4}-\d{2}-\d{2}$/.test(date || '')) return fail('El trabajador o la fecha no son válidos.');
+      const body = await request.json().catch(() => ({}));
+      if (!await verifyAdminPassword(env, user, body.adminPassword)) return fail('Confirma la contraseña del administrador para eliminar el registro.', 403);
+      const worker = (await rows(env, 'Workers')).find(item => item.id === workerId && item.entityId === user.entityId);
+      if (!worker) return fail('No se encontró el trabajador.', 404);
+      const sheet = await sheets(env, `/values/${encodeURIComponent('Events!A1:J')}`);
+      const values = sheet.values || [];
+      const indexes = [];
+      for (let index = 1; index < values.length; index++) {
+        const row = values[index] || [];
+        const rowDate = row[9] || (row[7] ? localDate(new Date(row[7])) : '');
+        if (row[0] && row[1] === user.entityId && row[2] === workerId && rowDate === date) indexes.push(index + 1);
+      }
+      if (!indexes.length) return fail('No hay registros para eliminar en esa fecha.', 404);
+      for (const rowNumber of indexes) {
+        await sheets(env, `/${encodeURIComponent(`Events!A${rowNumber}:J${rowNumber}`)}:clear`, { method: 'POST', body: '{}' });
+      }
+      rowCache.delete('Events');
+      return json({ ok: true, deleted: indexes.length });
+    }
     if (request.method === 'GET' && path === 'workers') {
       const [list, users] = await Promise.all([rows(env, 'Workers'), rows(env, 'Users')]);
       const admins = users.filter(item => item.entityId === user.entityId && item.active !== 'false' && item.role === 'admin');
