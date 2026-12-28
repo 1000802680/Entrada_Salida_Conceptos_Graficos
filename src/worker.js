@@ -48,9 +48,10 @@ function attendanceReport(activeWorkers, ownEvents) {
   }
   return report.sort((a, b) => b.date.localeCompare(a.date) || a.name.localeCompare(b.name));
 }
-function personalAttendance(events, workerId) {
+function personalAttendance(events, worker) {
+  const cedula = normalizeCedula(worker.cedula);
   const grouped = new Map();
-  for (const event of events.filter(item => item.workerId === workerId)) {
+  for (const event of events.filter(item => item.workerId === worker.id || (cedula && normalizeCedula(item.cedula) === cedula))) {
     if (!grouped.has(event.localDate)) grouped.set(event.localDate, []);
     grouped.get(event.localDate).push(event);
   }
@@ -255,10 +256,10 @@ async function api(request, env) {
     const user = { ...session, name: account.name, email: account.email, cedula: account.cedula || session.cedula || '', role: account.role, canScan: account.role === 'admin' || account.canScan === 'true', entityName: account.entityName };
     if (request.method === 'GET' && path === 'me') return json({ id: user.sub, name: user.name, email: user.email, cedula: user.cedula, role: user.role, canScan: user.canScan, entityName: user.entityName });
     if (request.method === 'GET' && path === 'my-qr') {
-      const worker = (await rows(env, 'Workers')).find(item => item.id === user.sub && item.entityId === user.entityId && item.active !== 'false');
+      const worker = (await rows(env, 'Workers')).find(item => item.entityId === user.entityId && item.active !== 'false' && (item.id === user.sub || (user.cedula && normalizeCedula(item.cedula) === normalizeCedula(user.cedula))));
       if (!worker) return fail('No encontramos un QR asociado a tu cuenta.', 404);
       const events = (await rows(env, 'Events')).filter(item => item.entityId === user.entityId);
-      return json({ token: worker.qrToken, name: worker.name, cedula: worker.cedula, attendance: personalAttendance(events, worker.id) });
+      return json({ token: worker.qrToken, name: worker.name, cedula: worker.cedula, attendance: personalAttendance(events, worker) });
     }
     if (user.role !== 'admin' && path !== 'my-qr' && path !== 'me' && !(user.canScan && request.method === 'POST' && path === 'scan')) return fail('Tu cuenta solo permite consultar su QR personal.', 403);
     if (user.role !== 'admin' && (path === 'users' || path.startsWith('users/') || path === 'workers' || path.startsWith('workers/') || path === 'events' || path === 'export')) return fail('Solo el administrador puede consultar o cambiar esta información.', 403);
