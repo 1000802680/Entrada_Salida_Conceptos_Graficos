@@ -3,7 +3,7 @@ const app = document.querySelector('#app');
 const toastNode = document.querySelector('#toast');
 // Session tokens stay isolated per browser tab instead of being shared across accounts.
 localStorage.removeItem('attendance_token');
-const state = { token: sessionStorage.getItem('attendance_token'), user: null, tab: 'scan', workers: [], events: [], users: [], report: [], scanner: null, cameraDevices: [], scanBusy: false, lastCameraToken: '', myQr: null };
+const state = { token: sessionStorage.getItem('attendance_token'), user: null, tab: 'scan', workers: [], events: [], users: [], report: [], scanner: null, cameraDevices: [], scanBusy: false, lastCameraToken: '', myQr: null, lastSeenAttendanceEventId: null, myQrPollTimer: null };
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmtTime = value => value ? new Intl.DateTimeFormat('es-CO',{timeZone:'America/Bogota',hour:'2-digit',minute:'2-digit'}).format(new Date(value)) : '—';
 const fmtDate = value => value ? new Intl.DateTimeFormat('es-CO',{timeZone:'America/Bogota',year:'numeric',month:'short',day:'numeric'}).format(new Date(`${value}T12:00:00-05:00`)) : '—';
@@ -16,7 +16,7 @@ async function api(path, options={}){
   return data;
 }
 function setSession(data){state.token=data.token;state.user=data.user;sessionStorage.setItem('attendance_token',data.token)}
-function logout(){state.token=null;state.user=null;sessionStorage.removeItem('attendance_token');stopScanner();render()}
+function logout(){state.token=null;state.user=null;sessionStorage.removeItem('attendance_token');stopMyQrPolling();stopScanner();render()}
 async function render(){
   try{
     if(!state.token){const status=await api('health');renderAuth(status.setupAvailable,status.registrationAvailable);return}
@@ -43,7 +43,7 @@ async function loadData(){
   state.workers=data.workers;state.events=data.events;state.report=data.report;state.users=data.users;
 }
 async function renderDashboard(){
-  try{if(state.user.role==='admin')await loadData();else if(state.user.role==='worker'){state.myQr=await api('my-qr');state.events=[];state.workers=[];state.users=[];state.report=[];if(!state.user.canScan&&!['qr','history'].includes(state.tab))state.tab='qr';else if(state.user.canScan&&!['qr','history','scan'].includes(state.tab))state.tab='qr'}else{state.myQr=null;state.events=[];state.workers=[];state.users=[];state.report=[];state.tab=state.user.canScan?'scan':'access'}}catch(error){app.innerHTML=`<div class="auth-wrap"><div class="auth-card"><h1>No se pudo cargar</h1><p class="error">${esc(error.message)}</p><button class="primary" onclick="location.reload()">Reintentar</button></div></div>`;return}
+  try{if(state.user.role==='admin')await loadData();else if(state.user.role==='worker'){state.myQr=await api('my-qr');state.lastSeenAttendanceEventId=state.myQr.latestEvent?.id||null;state.events=[];state.workers=[];state.users=[];state.report=[];if(!state.user.canScan&&!['qr','history'].includes(state.tab))state.tab='qr';else if(state.user.canScan&&!['qr','history','scan'].includes(state.tab))state.tab='qr'}else{state.myQr=null;state.events=[];state.workers=[];state.users=[];state.report=[];state.tab=state.user.canScan?'scan':'access'}}catch(error){app.innerHTML=`<div class="auth-wrap"><div class="auth-card"><h1>No se pudo cargar</h1><p class="error">${esc(error.message)}</p><button class="primary" onclick="location.reload()">Reintentar</button></div></div>`;return}
   const isAdmin=state.user.role==='admin';
   const tabs=isAdmin?[['scan','Registrar'],['workers','Trabajadores'],['report','Reporte'],['users','Usuarios']]:state.user.role==='worker'?(state.user.canScan?[['qr','Mi QR'],['history','Mis registros'],['scan','Escanear']]:[['qr','Mi QR'],['history','Mis registros']]):(state.user.canScan?[['scan','Escanear']]:[]);
   const validTabs=isAdmin?['scan','workers','report','users']:state.user.role==='worker'?(state.user.canScan?['qr','history','scan']:['qr','history']):(state.user.canScan?['scan']:['access']);
@@ -53,10 +53,32 @@ async function renderDashboard(){
   document.querySelector('#logout').onclick=logout;
   document.querySelectorAll('[data-tab]').forEach(button=>button.onclick=()=>{state.tab=button.dataset.tab;localStorage.setItem(`attendance_tab_${state.user.id}`,state.tab);stopScanner();renderDashboard()});
   bindView();
+  startMyQrPolling();
+}
+function stopMyQrPolling(){if(state.myQrPollTimer){clearInterval(state.myQrPollTimer);state.myQrPollTimer=null}}
+function startMyQrPolling(){
+  stopMyQrPolling();
+  if(state.user?.role!=='worker'||state.tab!=='qr')return;
+  state.myQrPollTimer=setInterval(async()=>{
+    if(state.user?.role!=='worker'||state.tab!=='qr'){stopMyQrPolling();return}
+    try{
+      const data=await api('my-qr');
+      const latest=data.latestEvent;
+      if(latest?.id&&latest.id!==state.lastSeenAttendanceEventId){
+        state.lastSeenAttendanceEventId=latest.id;
+        const label=latest.type==='entrada'?'entrada':'salida';
+        const message=`¡Tu QR fue leído! Se registró tu ${label} a las ${fmtTime(latest.occurredAt)}.`;
+        const notice=document.querySelector('#qr-scan-notice');
+        if(notice){notice.textContent=message;notice.hidden=false}
+        toast(message);
+      }
+      state.myQr=data;
+    }catch{}
+  },15000);
 }
 function renderView(){
   if(state.tab==='access')return '<section class="panel"><h2>Acceso pendiente</h2><p class="muted">Tu cuenta todavía no tiene permiso para usar el escáner. Solicita al administrador que active ese acceso.</p></section>';
-  if(state.tab==='qr'&&state.myQr)return `<section class="panel"><div class="panel-head"><div><h2>Tu QR de asistencia</h2><p>Muéstralo al responsable para registrar entrada y salida.</p></div></div><div class="qr-card-inline"><div id="my-qr-code"></div><h3>${esc(state.myQr.name)}</h3><p class="muted">Cédula ${esc(state.myQr.cedula)}</p><button class="secondary" id="print-my-qr">Imprimir QR</button></div></section>`;
+  if(state.tab==='qr'&&state.myQr)return `<section class="panel"><div class="panel-head"><div><h2>Tu QR de asistencia</h2><p>Muéstralo al responsable para registrar entrada y salida.</p></div></div><div id="qr-scan-notice" class="scan-confirmation" role="status" aria-live="polite" hidden></div><div class="qr-card-inline"><div id="my-qr-code"></div><h3>${esc(state.myQr.name)}</h3><p class="muted">Cédula ${esc(state.myQr.cedula)}</p><button class="secondary" id="print-my-qr">Imprimir QR</button></div></section>`;
   if(state.tab==='history'&&state.user.role==='worker')return `<section class="panel"><div class="panel-head"><div><h2>Mis entradas y salidas</h2><p>Solo ves las horas de tus registros personales.</p></div></div>${personalAttendanceTable(state.myQr?.attendance||[])}</section>`;
   if(state.tab==='scan')return `<div class="scan-layout ${state.user.role==='admin'?'':'scan-compact'}"><section class="panel"><div class="panel-head"><div><h2>Escáner de QR</h2><p>Selecciona la cámara frontal o posterior del dispositivo.</p></div></div><div id="reader" class="scanner-box"><div class="scanner-placeholder"><strong>Listo para escanear</strong>Selecciona una cámara y presiona “Activar cámara”.</div></div><label class="field camera-field">Cámara del dispositivo<select id="camera-select"><option value="">Se detectará al activar la cámara</option></select></label><div class="scanner-controls"><button class="primary" id="start-scan">Activar cámara</button><button class="secondary" id="stop-scan" disabled>Detener</button><button class="secondary" id="next-scan" disabled>Habilitar siguiente lectura</button></div></section>${state.user.role==='admin'?`<section class="panel"><div class="panel-head"><div><h2>Actividad reciente</h2><p>Últimos registros realizados por el equipo.</p></div></div><div id="recent-events">${eventTable(state.events.slice(0,8))}</div></section>`:''}</div>`;
   if(state.tab==='workers')return `<div class="columns"><section class="panel"><div class="panel-head"><div><h2>Agregar trabajador</h2><p>Confirma la contraseña del administrador para guardar cambios.</p></div></div><form id="worker-form" class="form"><label class="field">Nombre completo<input name="name" required maxlength="120" placeholder="Nombre y apellidos"></label><label class="field">Número de cédula<input name="cedula" required maxlength="30" inputmode="numeric" placeholder="Número de documento"></label><label class="field">Contraseña del administrador<input name="adminPassword" type="password" required autocomplete="current-password"></label><button class="primary">Guardar trabajador</button></form></section><section class="panel"><div class="panel-head"><div><h2>Equipo registrado</h2><p>${state.workers.length} personas activas</p></div><input class="search" id="worker-search" placeholder="Buscar por nombre o cédula"></div><div id="worker-table">${workerTable(state.workers)}</div></section></div>`;
@@ -105,7 +127,7 @@ async function loadCameraDevices(){
   }catch{if(select)select.innerHTML='<option value="">Cámara posterior automática</option>';return''}
 }
 async function stopScanner(){if(state.scanner){try{if(state.scanner.isScanning)await state.scanner.stop();state.scanner.clear()}catch{}state.scanner=null}const stop=document.querySelector('#stop-scan'),start=document.querySelector('#start-scan');if(stop)stop.disabled=true;if(start)start.disabled=false}
-async function submitScan(token,{keepCamera=false}={}){if(state.scanBusy)return;if(!token.trim())return toast('Escribe o escanea el código QR.');state.scanBusy=true;const submit=document.querySelector('#manual-submit'),start=document.querySelector('#start-scan');if(submit)submit.disabled=true;if(start)start.disabled=true;try{const event=await api('scan',{method:'POST',body:JSON.stringify({token:token.trim()})});toast(`${event.workerName}: ${event.type} registrada a las ${fmtTime(event.occurredAt)}.`);if(keepCamera){if(state.user.role==='admin'){const data=await api('dashboard');state.workers=data.workers;state.events=data.events;state.report=data.report;state.users=data.users;const recent=document.querySelector('#recent-events');if(recent)recent.innerHTML=eventTable(state.events.slice(0,8))}else if(state.user.role==='worker')state.myQr=await api('my-qr')}else await renderDashboard()}catch(e){toast(e.message)}finally{state.scanBusy=false;document.querySelector('#manual-submit')?.removeAttribute('disabled');if(keepCamera){const next=document.querySelector('#next-scan');if(next)next.disabled=false}if(!state.scanner?.isScanning)document.querySelector('#start-scan')?.removeAttribute('disabled')}}
+async function submitScan(token,{keepCamera=false}={}){if(state.scanBusy)return;if(!token.trim())return toast('Escribe o escanea el código QR.');state.scanBusy=true;const submit=document.querySelector('#manual-submit'),start=document.querySelector('#start-scan');if(submit)submit.disabled=true;if(start)start.disabled=true;try{const event=await api('scan',{method:'POST',body:JSON.stringify({token:token.trim()})});toast(`¡QR leído! ${event.workerName}: ${event.type} registrada a las ${fmtTime(event.occurredAt)}.`);if(keepCamera){if(state.user.role==='admin'){const data=await api('dashboard');state.workers=data.workers;state.events=data.events;state.report=data.report;state.users=data.users;const recent=document.querySelector('#recent-events');if(recent)recent.innerHTML=eventTable(state.events.slice(0,8))}else if(state.user.role==='worker')state.myQr=await api('my-qr')}else await renderDashboard()}catch(e){toast(e.message)}finally{state.scanBusy=false;document.querySelector('#manual-submit')?.removeAttribute('disabled');if(keepCamera){const next=document.querySelector('#next-scan');if(next)next.disabled=false}if(!state.scanner?.isScanning)document.querySelector('#start-scan')?.removeAttribute('disabled')}}
 function downloadCsv(){const rows=state.report.map(r=>{const d=durationParts(r.entry,r.exit);return[r.date,r.name,r.cedula,r.entry?fmtTime(r.entry):'',r.exit?fmtTime(r.exit):'',d?.hours??'',d?.minutes??'',d?.seconds??'',r.status]});const formulaSafe=value=>{const text=String(value??'');return /^[\s\u0000-\u001f]*[=+\-@]/.test(text)?`'${text}`:text};const data=[['Fecha','Trabajador','Cédula','Entrada','Salida','Horas','Minutos','Segundos','Estado'],...rows].map(row=>row.map(v=>`"${formulaSafe(v).replace(/"/g,'""')}"`).join(';')).join('\r\n');const blob=new Blob(['\ufeff'+data],{type:'text/csv;charset=utf-8'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='reporte-asistencia.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),0)}
 render();
 
