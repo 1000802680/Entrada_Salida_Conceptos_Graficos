@@ -1,0 +1,199 @@
+const SHEETS = {
+  Users: ['id','entityId','entityName','name','email','passwordHash','salt','role','createdAt','active'],
+  Workers: ['id','entityId','name','cedula','qrToken','createdAt','active'],
+  Events: ['id','entityId','workerId','workerName','cedula','type','occurredAt','operatorId','operatorName','localDate'],
+  Entities: ['id','name','createdAt']
+};
+
+let tokenCache;
+
+function json(data, status = 200) {
+  return new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
+}
+function fail(message, status = 400) { return json({ error: message }, status); }
+function id() { return crypto.randomUUID(); }
+function b64(bytes) { return btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_'); }
+function utf8(value) { return new TextEncoder().encode(value); }
+function localDate(date = new Date()) { return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota', year: 'numeric', month: '2-digit', day: '2-digit' }).format(date); }
+
+async function digestPassword(password, salt) {
+  const material = await crypto.subtle.importKey('raw', utf8(password), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt: utf8(salt), iterations: 210000, hash: 'SHA-256' }, material, 256);
+  return b64(bits);
+}
+async function hmacKey(secret) { return crypto.subtle.importKey('raw', utf8(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']); }
+
+async function accessToken(env) {
+  if (tokenCache && tokenCache.expires > Date.now() + 60_000) return tokenCache.value;
+  const now = Math.floor(Date.now() / 1000);
+  const header = b64(utf8(JSON.stringify({ alg: 'RS256', typ: 'JWT' })));
+  const claim = b64(utf8(JSON.stringify({ iss: env.GOOGLE_SERVICE_ACCOUNT_EMAIL, scope: 'https://www.googleapis.com/auth/spreadsheets', aud: 'https://oauth2.googleapis.com/token', iat: now, exp: now + 3600 })));
+  const unsigned = `${header}.${claim}`;
+  const pem = env.GOOGLE_PRIVATE_KEY.replace(/\\n/g, '\n').replace(/-----BEGIN PRIVATE KEY-----|-----END PRIVATE KEY-----|\s/g, '');
+  const binary = Uint8Array.from(atob(pem), c => c.charCodeAt(0));
+  const key = await crypto.subtle.importKey('pkcs8', binary, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);
+  const sig = b64(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, utf8(unsigned)));
+  const response = await fetch('https://oauth2.googleapis.com/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion: `${unsigned}.${sig}` }) });
+  const result = await response.json();
+  if (!response.ok) throw new Error(`Google OAuth: ${result.error_description || result.error || response.status}`);
+  tokenCache = { value: result.access_token, expires: Date.now() + result.expires_in * 1000 };
+  return tokenCache.value;
+}
+
+async function sheets(env, path, init = {}) {
+  const token = await accessToken(env);
+  const response = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${env.GOOGLE_SHEET_ID}${path}`, { ...init, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', ...(init.headers || {}) } });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(`Google Sheets: ${result.error?.message || response.status}`);
+  return result;
+}
+async function rows(env, tab) {
+  const result = await sheets(env, `/values/${encodeURIComponent(`${tab}!A1:Z`)}`);
+  const values = result.values || [];
+  return values.slice(1).map(row => Object.fromEntries(SHEETS[tab].map((key, i) => [key, row[i] ?? ''])));
+}
+async function append(env, tab, record) {
+  const row = SHEETS[tab].map(key => record[key] ?? '');
+  return sheets(env, `/values/${encodeURIComponent(`${tab}!A:Z`)}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, { method: 'POST', body: JSON.stringify({ values: [row] }) });
+}
+async function requireSheets(env) {
+  if (!env.GOOGLE_SERVICE_ACCOUNT_EMAIL || !env.GOOGLE_PRIVATE_KEY || !env.GOOGLE_SHEET_ID || !env.SESSION_SECRET || !env.BOOTSTRAP_SETUP_KEY) throw new Error('Falta configurar uno o más secretos requeridos en Cloudflare.');
+}
+
+async function makeSession(user, env) {
+  const payload = b64(utf8(JSON.stringify({ sub: user.id, entityId: user.entityId, name: user.name, email: user.email, role: user.role, exp: Date.now() + 12 * 60 * 60 * 1000 })));
+  const key = await hmacKey(env.SESSION_SECRET);
+  return `${payload}.${b64(await crypto.subtle.sign('HMAC', key, utf8(payload)))}`;
+}
+async function currentUser(request, env) {
+  const token = request.headers.get('authorization')?.replace(/^Bearer\s+/i, '');
+  if (!token) return null;
+  const [payload, signature] = token.split('.');
+  if (!payload || !signature) return null;
+  const key = await hmacKey(env.SESSION_SECRET);
+  const sigBytes = Uint8Array.from(atob(signature.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - signature.length % 4) % 4)), c => c.charCodeAt(0));
+  const valid = await crypto.subtle.verify('HMAC', key, sigBytes, utf8(payload));
+  if (!valid) return null;
+  const normalized = payload.replace(/-/g, '+').replace(/_/g, '/');
+  const parsed = JSON.parse(atob(normalized + '='.repeat((4 - normalized.length % 4) % 4)));
+  return parsed.exp > Date.now() ? parsed : null;
+}
+function decodeB64(value) { const v = value.replace(/-/g, '+').replace(/_/g, '/'); return JSON.parse(atob(v + '='.repeat((4 - v.length % 4) % 4))); }
+
+async function api(request, env) {
+  const url = new URL(request.url);
+  const path = url.pathname.replace(/^\/api\/?/, '');
+  if (request.method === 'OPTIONS') return new Response(null, { status: 204 });
+  try {
+    await requireSheets(env);
+    if (request.method === 'GET' && path === 'health') {
+      const users = await rows(env, 'Users');
+      return json({ ok: true, setupAvailable: !users.some(u => u.active !== 'false') });
+    }
+    if (request.method === 'POST' && path === 'setup') {
+      const [users, body] = await Promise.all([rows(env, 'Users'), request.json()]);
+      if (users.some(u => u.active !== 'false')) return fail('La configuración inicial ya fue completada.', 409);
+      if (String(body.setupKey || '') !== env.BOOTSTRAP_SETUP_KEY) return fail('La clave inicial no es correcta.', 403);
+      const name = String(body.name || '').trim();
+      const entityName = String(body.entityName || '').trim();
+      const email = String(body.email || '').trim().toLowerCase();
+      const password = String(body.password || '');
+      if (!name || !entityName || !email || password.length < 10) return fail('Completa los datos. La contraseña debe tener al menos 10 caracteres.');
+      const entityId = id();
+      const salt = b64(crypto.getRandomValues(new Uint8Array(16)));
+      const user = { id: id(), entityId, entityName, name, email, passwordHash: await digestPassword(password, salt), salt, role: 'admin', createdAt: new Date().toISOString(), active: 'true' };
+      await append(env, 'Entities', { id: entityId, name: entityName, createdAt: new Date().toISOString() });
+      await append(env, 'Users', user);
+      return json({ token: await makeSession(user, env), user: { name, email, role: 'admin', entityName } }, 201);
+    }
+    if (request.method === 'POST' && path === 'login') {
+      const body = await request.json();
+      const email = String(body.email || '').trim().toLowerCase();
+      const user = (await rows(env, 'Users')).find(u => u.email.toLowerCase() === email && u.active !== 'false');
+      if (!user || await digestPassword(String(body.password || ''), user.salt) !== user.passwordHash) return fail('Correo o contraseña incorrectos.', 401);
+      return json({ token: await makeSession(user, env), user: { name: user.name, email: user.email, role: user.role, entityName: user.entityName } });
+    }
+    const user = await currentUser(request, env);
+    if (!user) return fail('Inicia sesión para continuar.', 401);
+    if (request.method === 'GET' && path === 'me') return json({ name: user.name, email: user.email, role: user.role, entityName: user.entityName });
+    if (user.role !== 'admin' && (path === 'users' || path.startsWith('workers') || path === 'export')) return fail('No tienes permiso para administrar estos datos.', 403);
+
+    if (request.method === 'GET' && path === 'workers') {
+      const list = await rows(env, 'Workers');
+      return json(list.filter(w => w.entityId === user.entityId && w.active !== 'false').map(({ qrToken, ...worker }) => worker));
+    }
+    if (request.method === 'POST' && path === 'workers') {
+      const body = await request.json();
+      const name = String(body.name || '').trim(), cedula = String(body.cedula || '').trim();
+      if (!name || !cedula) return fail('Nombre y cédula son obligatorios.');
+      const list = await rows(env, 'Workers');
+      if (list.some(w => w.entityId === user.entityId && w.cedula === cedula && w.active !== 'false')) return fail('Ya existe una persona activa con esa cédula.', 409);
+      const worker = { id: id(), entityId: user.entityId, name, cedula, qrToken: id(), createdAt: new Date().toISOString(), active: 'true' };
+      await append(env, 'Workers', worker);
+      return json({ id: worker.id, name, cedula, qrToken: worker.qrToken }, 201);
+    }
+    if (request.method === 'GET' && path.startsWith('workers/') && path.endsWith('/qr')) {
+      const workerId = path.split('/')[1];
+      const worker = (await rows(env, 'Workers')).find(w => w.id === workerId && w.entityId === user.entityId && w.active !== 'false');
+      return worker ? json({ token: worker.qrToken, name: worker.name, cedula: worker.cedula }) : fail('No se encontró la persona.', 404);
+    }
+    if (request.method === 'GET' && path === 'users') {
+      return json((await rows(env, 'Users')).filter(u => u.entityId === user.entityId && u.active !== 'false').map(({ id, name, email, role, createdAt }) => ({ id, name, email, role, createdAt })));
+    }
+    if (request.method === 'POST' && path === 'users') {
+      const body = await request.json();
+      const name = String(body.name || '').trim(), email = String(body.email || '').trim().toLowerCase(), password = String(body.password || '');
+      if (!name || !email || password.length < 10) return fail('Completa los datos. La contraseña debe tener al menos 10 caracteres.');
+      const existing = await rows(env, 'Users');
+      if (existing.some(u => u.email.toLowerCase() === email)) return fail('Ese correo ya tiene una cuenta.', 409);
+      const salt = b64(crypto.getRandomValues(new Uint8Array(16)));
+      await append(env, 'Users', { id: id(), entityId: user.entityId, entityName: user.entityName, name, email, passwordHash: await digestPassword(password, salt), salt, role: 'operator', createdAt: new Date().toISOString(), active: 'true' });
+      return json({ ok: true }, 201);
+    }
+    if (request.method === 'GET' && path === 'events') {
+      const list = await rows(env, 'Events');
+      return json(list.filter(e => e.entityId === user.entityId).sort((a, b) => b.occurredAt.localeCompare(a.occurredAt)));
+    }
+    if (request.method === 'POST' && path === 'scan') {
+      const body = await request.json(), qrToken = String(body.token || '').trim();
+      if (!qrToken) return fail('Escanea un QR válido.');
+      const worker = (await rows(env, 'Workers')).find(w => w.entityId === user.entityId && w.qrToken === qrToken && w.active !== 'false');
+      if (!worker) return fail('El QR no pertenece a una persona activa de esta entidad.', 404);
+      const date = localDate();
+      const today = (await rows(env, 'Events')).filter(e => e.entityId === user.entityId && e.workerId === worker.id && e.localDate === date).sort((a,b) => a.occurredAt.localeCompare(b.occurredAt));
+      if (today.length >= 2) return fail('Esta persona ya tiene entrada y salida registradas hoy.', 409);
+      const type = today.length === 0 ? 'entrada' : today[0].type === 'entrada' ? 'salida' : null;
+      if (!type) return fail('No se puede determinar el siguiente registro. Revisa la hoja de asistencia.', 409);
+      const event = { id: id(), entityId: user.entityId, workerId: worker.id, workerName: worker.name, cedula: worker.cedula, type, occurredAt: new Date().toISOString(), operatorId: user.sub, operatorName: user.name, localDate: date };
+      await append(env, 'Events', event);
+      return json(event, 201);
+    }
+    if (request.method === 'GET' && path === 'export') {
+      const [workers, events] = await Promise.all([rows(env, 'Workers'), rows(env, 'Events')]);
+      const activeWorkers = workers.filter(w => w.entityId === user.entityId && w.active !== 'false');
+      const ownEvents = events.filter(e => e.entityId === user.entityId);
+      const grouped = new Map();
+      for (const e of ownEvents) { const k = `${e.workerId}|${e.localDate}`; if (!grouped.has(k)) grouped.set(k, []); grouped.get(k).push(e); }
+      const report = [...grouped.values()].map(group => {
+        group.sort((a,b) => a.occurredAt.localeCompare(b.occurredAt));
+        const first = group[0], last = group[group.length - 1];
+        return { workerId: first.workerId, name: first.workerName, cedula: first.cedula, date: first.localDate, entry: first.type === 'entrada' ? first.occurredAt : '', exit: last.type === 'salida' ? last.occurredAt : '', hours: group.length === 2 && first.type === 'entrada' && last.type === 'salida' ? (Date.parse(last.occurredAt) - Date.parse(first.occurredAt)) / 3600000 : '', status: group.length === 2 && first.type === 'entrada' && last.type === 'salida' ? 'Completo' : 'Incompleto' };
+      });
+      const existingKeys = new Set(report.map(r => `${r.workerId}|${r.date}`));
+      for (const w of activeWorkers) { const k = `${w.id}|${localDate()}`; if (!existingKeys.has(k)) report.push({ workerId:w.id, name:w.name, cedula:w.cedula, date:localDate(), entry:'', exit:'', hours:'', status:'Sin registro' }); }
+      return json(report.sort((a,b) => b.date.localeCompare(a.date) || a.name.localeCompare(b.name)));
+    }
+    return fail('Ruta no encontrada.', 404);
+  } catch (error) {
+    return fail(error.message || 'Ocurrió un error inesperado.', 500);
+  }
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (url.pathname.startsWith('/api/')) return api(request, env);
+    return env.ASSETS.fetch(request);
+  }
+};
+
