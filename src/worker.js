@@ -41,11 +41,6 @@ function attendanceReport(activeWorkers, ownEvents) {
     const first = group[0], last = group[group.length - 1];
     return { workerId: first.workerId, name: first.workerName, cedula: first.cedula, date: first.localDate, entry: first.type === 'entrada' ? first.occurredAt : '', exit: last.type === 'salida' ? last.occurredAt : '', hours: group.length === 2 && first.type === 'entrada' && last.type === 'salida' ? (Date.parse(last.occurredAt) - Date.parse(first.occurredAt)) / 3600000 : '', status: group.length === 2 && first.type === 'entrada' && last.type === 'salida' ? 'Completo' : 'Incompleto' };
   });
-  const existingKeys = new Set(report.map(item => `${item.workerId}|${item.date}`));
-  for (const worker of activeWorkers) {
-    const key = `${worker.id}|${localDate()}`;
-    if (!existingKeys.has(key)) report.push({ workerId: worker.id, name: worker.name, cedula: worker.cedula, date: localDate(), entry: '', exit: '', hours: '', status: 'Sin registro' });
-  }
   return report.sort((a, b) => b.date.localeCompare(a.date) || a.name.localeCompare(b.name));
 }
 function personalAttendance(events, worker) {
@@ -362,6 +357,7 @@ async function api(request, env) {
     const user = { ...session, name: account.name, email: account.email, cedula: account.cedula || session.cedula || '', role: account.role, canScan: account.role === 'admin' || account.canScan === 'true', entityName: account.entityName };
     if (request.method === 'GET' && path === 'me') return json({ id: user.sub, name: user.name, email: user.email, cedula: user.cedula, role: user.role, canScan: user.canScan, entityName: user.entityName });
     if (request.method === 'GET' && path === 'my-qr') {
+      if (user.role === 'worker' && user.canScan) return fail('Esta cuenta está configurada para escanear y no tiene acceso a Mi QR ni a Mis registros.', 403);
       const worker = (await rows(env, 'Workers')).find(item => item.entityId === user.entityId && item.active !== 'false' && (item.id === user.sub || (user.cedula && normalizeCedula(item.cedula) === normalizeCedula(user.cedula))));
       if (!worker) return fail('No encontramos un QR asociado a tu cuenta.', 404);
       const events = (await rows(env, 'Events')).filter(item => item.entityId === user.entityId);
@@ -407,12 +403,15 @@ async function api(request, env) {
       const activeWorkers = allWorkers.filter(item => item.active !== 'false');
       const adminWorkerIds = new Set(workers.filter(isAdminWorker).map(item => item.id));
       const ownEvents = events.filter(item => item.entityId === user.entityId && !adminWorkerIds.has(item.workerId));
+      const scannerWorkerIds = new Set(activeUsers.filter(account => account.role === 'worker' && account.canScan === 'true').map(account => account.id));
+      const attendanceWorkers = activeWorkers.filter(worker => !scannerWorkerIds.has(worker.id));
+      const attendanceEvents = ownEvents.filter(event => !scannerWorkerIds.has(event.workerId));
       const adminIds = new Set(admins.map(item => item.id));
       const displayEvents = ownEvents.map(item => adminIds.has(item.operatorId) ? { ...item, operatorName: 'Administrador' } : item);
       return json({
         workers: allWorkers.map(({ qrToken, ...worker }) => ({ ...worker, hasAccount: users.some(account => account.id === worker.id) })),
         events: displayEvents.sort((a, b) => b.occurredAt.localeCompare(a.occurredAt)),
-        report: attendanceReport(allWorkers, ownEvents),
+        report: attendanceReport(attendanceWorkers, attendanceEvents),
         users: activeUsers.map(({ id, name, role, createdAt, cedula, canScan, resetRequestedAt, resetRequestStatus }) => ({ id, name, role, createdAt, cedula: cedula || '', canScan: role === 'admin' || canScan === 'true', resetRequestedAt: resetRequestedAt || '', resetRequestStatus: resetRequestStatus || '' }))
       });
     }
