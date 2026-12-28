@@ -94,7 +94,7 @@ function startPasswordResetPolling(){
   },20000);
 }
 function stopMyQrPolling(){if(state.myQrPollTimer){clearInterval(state.myQrPollTimer);state.myQrPollTimer=null}}
-function attendanceReminderCheck(data){
+function checkAttendanceReminder(data){
   const settings=data?.reminderSettings;
   if(!settings?.remindersEnabled)return;
   const parts=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:'America/Bogota',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date()).map(part=>[part.type,part.value]));
@@ -125,7 +125,7 @@ function startMyQrPolling(){
     if(state.user?.role!=='worker'){stopMyQrPolling();return}
     try{
       const data=await api('my-qr');
-      attendanceReminderCheck(data);
+      checkAttendanceReminder(data);
       const latest=data.latestEvent;
       if(latest?.id&&latest.id!==state.lastSeenAttendanceEventId){
         state.lastSeenAttendanceEventId=latest.id;
