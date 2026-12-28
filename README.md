@@ -51,7 +51,7 @@ Puedes agregarlos desde la terminal con `npx wrangler secret put GOOGLE_SERVICE_
 
 ## Funcionamiento de la primera versión
 
-- El administrador registra trabajadores y crea cuentas de operadores.
+- El administrador registra trabajadores y crea cuentas de operadores. Los operadores pueden registrar asistencia y consultar la actividad reciente de su entidad.
 - Cada trabajador recibe un QR aleatorio. El QR no contiene la cédula; el servidor relaciona el código con el registro privado.
 - El operador escanea el QR o ingresa el código desde el panel.
 - El primer escaneo del día registra entrada y el segundo salida. Un tercer registro se rechaza; entradas sin salida quedan visibles como incompletas.
@@ -60,4 +60,5 @@ Puedes agregarlos desde la terminal con `npx wrangler secret put GOOGLE_SERVICE_
 
 ## Alcance y siguientes mejoras
 
-Esta base asume una entidad por instalación, cuentas creadas por su administrador, una entrada y una salida al día, conexión a internet para escanear y una hoja de Google Sheets administrada por la entidad. Para varias entidades independientes, turnos nocturnos, pausas, edición con auditoría o funcionamiento sin conexión, conviene definir las reglas antes de ampliar el modelo. Si aumentan las escrituras simultáneas, se recomienda Cloudflare D1 como almacenamiento principal y Sheets como exportación o sincronización.
+Esta base asume una entidad por instalación, cuentas creadas por su administrador, una entrada y una salida por fecha de Colombia, conexión a internet para escanear y una hoja de Google Sheets administrada por la entidad. Las escrituras de Google Sheets no son transaccionales: solicitudes simultáneas pueden duplicar registros, y dos configuraciones iniciales simultáneas podrían crear más de un administrador. Para garantizar exclusión mutua en esos flujos, se debe migrar la escritura principal a Cloudflare D1 (o añadir un coordinador durable) y usar Sheets como exportación o sincronización. Los turnos nocturnos, pausas, edición con auditoría y funcionamiento sin conexión requieren definir reglas antes de ampliar el modelo.
+
