@@ -434,7 +434,7 @@ async function api(request, env) {
       }
       if (!indexes.length) return fail('No hay registros para eliminar en esa fecha.', 404);
       for (const rowNumber of indexes) {
-        await sheets(env, `/${encodeURIComponent(`Events!A${rowNumber}:J${rowNumber}`)}:clear`, { method: 'POST', body: '{}' });
+        await sheets(env, `/values/${encodeURIComponent(`Events!A${rowNumber}:J${rowNumber}`)}:clear`, { method: 'POST', body: '{}' });
       }
       rowCache.delete('Events');
       return json({ ok: true, deleted: indexes.length });
