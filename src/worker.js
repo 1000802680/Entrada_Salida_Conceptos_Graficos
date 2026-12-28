@@ -184,7 +184,6 @@ async function ensureEntityScheduleColumns(env) {
   await sheets(env, `/values/${encodeURIComponent('Entities!D1:K1')}?valueInputOption=RAW`, { method: 'PUT', body: JSON.stringify({ values: [headers] }) });
 }
 async function getEntityReminderSettings(env, entityId) {
-  await ensureEntityScheduleColumns(env);
   const entity = (await rows(env, 'Entities')).find(item => item.id === entityId);
   return normalizeReminderSettings(entity || {});
 }
