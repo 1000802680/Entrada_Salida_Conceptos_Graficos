@@ -2,7 +2,7 @@ const SHEETS = {
   Users: ['id','entityId','entityName','name','email','passwordHash','salt','role','createdAt','active','cedula','canScan','resetRequestedAt','resetRequestStatus'],
   Workers: ['id','entityId','name','cedula','qrToken','createdAt','active'],
   Events: ['id','entityId','workerId','workerName','cedula','type','occurredAt','operatorId','operatorName','localDate'],
-  Entities: ['id','name','createdAt']
+  Entities: ['id','name','createdAt','startTime','mondayEndTime','weekdayEndTime','saturdayEnabled','saturdayStartTime','saturdayEndTime','remindersEnabled','reminderDelayMinutes']
 };
 
 function privateKeyBytes(value) {
@@ -163,6 +163,46 @@ async function requestPasswordReset(env, targetId) {
   return true;
 }
 
+function defaultReminderSettings() {
+  return { startTime: '07:00', mondayEndTime: '16:00', weekdayEndTime: '16:30', saturdayEnabled: false, saturdayStartTime: '07:00', saturdayEndTime: '12:00', remindersEnabled: true, reminderDelayMinutes: 15 };
+}
+function normalizeReminderSettings(entity) {
+  const defaults = defaultReminderSettings();
+  return {
+    startTime: entity.startTime || defaults.startTime,
+    mondayEndTime: entity.mondayEndTime || defaults.mondayEndTime,
+    weekdayEndTime: entity.weekdayEndTime || defaults.weekdayEndTime,
+    saturdayEnabled: entity.saturdayEnabled === 'true',
+    saturdayStartTime: entity.saturdayStartTime || defaults.saturdayStartTime,
+    saturdayEndTime: entity.saturdayEndTime || defaults.saturdayEndTime,
+    remindersEnabled: entity.remindersEnabled !== 'false',
+    reminderDelayMinutes: 15
+  };
+}
+async function ensureEntityScheduleColumns(env) {
+  const headers = ['startTime','mondayEndTime','weekdayEndTime','saturdayEnabled','saturdayStartTime','saturdayEndTime','remindersEnabled','reminderDelayMinutes'];
+  await sheets(env, `/values/${encodeURIComponent('Entities!D1:K1')}?valueInputOption=RAW`, { method: 'PUT', body: JSON.stringify({ values: [headers] }) });
+}
+async function getEntityReminderSettings(env, entityId) {
+  await ensureEntityScheduleColumns(env);
+  const entity = (await rows(env, 'Entities')).find(item => item.id === entityId);
+  return normalizeReminderSettings(entity || {});
+}
+async function saveEntityReminderSettings(env, entityId, settings) {
+  await ensureEntityScheduleColumns(env);
+  const result = await sheets(env, `/values/${encodeURIComponent('Entities!A1:K')}`);
+  const values = result.values || [];
+  const rowIndex = values.findIndex((row, index) => index > 0 && row[0] === entityId);
+  if (rowIndex < 1) return false;
+  const row = rowIndex + 1;
+  await sheets(env, `/values/${encodeURIComponent(`Entities!D${row}:K${row}`)}?valueInputOption=RAW`, {
+    method: 'PUT',
+    body: JSON.stringify({ values: [[settings.startTime, settings.mondayEndTime, settings.weekdayEndTime, settings.saturdayEnabled ? 'true' : 'false', settings.saturdayStartTime, settings.saturdayEndTime, settings.remindersEnabled ? 'true' : 'false', '15']] })
+  });
+  rowCache.delete('Entities');
+  return true;
+}
+
 async function requireSheets(env) {
   const required = ['GOOGLE_SERVICE_ACCOUNT_EMAIL', 'GOOGLE_PRIVATE_KEY', 'GOOGLE_SHEET_ID', 'SESSION_SECRET'];
   const missing = required.filter(name => !env[name]);
@@ -234,7 +274,8 @@ async function api(request, env) {
       const entityId = id();
       const salt = b64(crypto.getRandomValues(new Uint8Array(16)));
       const user = { id: id(), entityId, entityName, name, email: '', passwordHash: await digestPassword(password, salt), salt, role: 'admin', createdAt: new Date().toISOString(), active: 'true', cedula, canScan: 'true' };
-      await append(env, 'Entities', { id: entityId, name: entityName, createdAt: new Date().toISOString() });
+      await ensureEntityScheduleColumns(env);
+      await append(env, 'Entities', { id: entityId, name: entityName, createdAt: new Date().toISOString(), ...defaultReminderSettings() });
       await append(env, 'Users', user);
       return json({ token: await makeSession(user, env), user: { name, email: '', cedula, role: 'admin', canScan: true, entityName } }, 201);
     }
@@ -308,7 +349,7 @@ async function api(request, env) {
       const events = (await rows(env, 'Events')).filter(item => item.entityId === user.entityId);
       const workerEvents = events.filter(item => item.workerId === worker.id || normalizeCedula(item.cedula) === normalizeCedula(worker.cedula)).sort((a, b) => a.occurredAt.localeCompare(b.occurredAt));
       const latest = workerEvents.at(-1);
-      return json({ token: worker.qrToken, name: worker.name, cedula: worker.cedula, attendance: personalAttendance(events, worker), latestEvent: latest ? { id: latest.id || `${latest.type}:${latest.occurredAt}`, type: latest.type, occurredAt: latest.occurredAt } : null });
+      return json({ token: worker.qrToken, name: worker.name, cedula: worker.cedula, attendance: personalAttendance(events, worker), latestEvent: latest ? { id: latest.id || `${latest.type}:${latest.occurredAt}`, type: latest.type, occurredAt: latest.occurredAt } : null, reminderSettings: await getEntityReminderSettings(env, user.entityId) });
     }
     if (user.role !== 'admin' && path !== 'my-qr' && path !== 'me' && !(user.canScan && request.method === 'POST' && path === 'scan')) return fail('Tu cuenta solo permite consultar su QR personal.', 403);
     if (user.role !== 'admin' && (path === 'users' || path.startsWith('users/') || path === 'workers' || path.startsWith('workers/') || path === 'events' || path === 'export')) return fail('Solo el administrador puede consultar o cambiar esta información.', 403);
@@ -316,6 +357,28 @@ async function api(request, env) {
     if (request.method === 'GET' && path === 'password-reset-requests' && user.role === 'admin') {
       const requests = (await rows(env, 'Users')).filter(item => item.entityId === user.entityId && item.active !== 'false' && item.resetRequestStatus === 'pending').map(item => ({ id: item.id, name: item.name, cedula: item.cedula || '', requestedAt: item.resetRequestedAt || '' })).sort((a, b) => b.requestedAt.localeCompare(a.requestedAt));
       return json({ requests });
+    }
+    if (request.method === 'GET' && path === 'reminder-settings' && user.role === 'admin') {
+      return json(await getEntityReminderSettings(env, user.entityId));
+    }
+    if (request.method === 'PUT' && path === 'reminder-settings' && user.role === 'admin') {
+      const body = await request.json();
+      if (!await verifyAdminPassword(env, user, body.adminPassword)) return fail('Confirma la contraseña del administrador para cambiar el horario.', 403);
+      const settings = {
+        startTime: String(body.startTime || ''),
+        mondayEndTime: String(body.mondayEndTime || ''),
+        weekdayEndTime: String(body.weekdayEndTime || ''),
+        saturdayEnabled: body.saturdayEnabled === true,
+        saturdayStartTime: String(body.saturdayStartTime || ''),
+        saturdayEndTime: String(body.saturdayEndTime || ''),
+        remindersEnabled: body.remindersEnabled === true,
+        reminderDelayMinutes: 15
+      };
+      const validTime = value => /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
+      if (![settings.startTime, settings.mondayEndTime, settings.weekdayEndTime, settings.saturdayStartTime, settings.saturdayEndTime].every(validTime)) return fail('Completa todas las horas en formato válido.');
+      if (settings.mondayEndTime <= settings.startTime || settings.weekdayEndTime <= settings.startTime || (settings.saturdayEnabled && settings.saturdayEndTime <= settings.saturdayStartTime)) return fail('La hora final debe ser posterior a la hora inicial.');
+      if (!await saveEntityReminderSettings(env, user.entityId, settings)) return fail('No se pudo guardar el horario de la empresa.', 500);
+      return json(settings);
     }
     if (request.method === 'GET' && path === 'dashboard' && user.role === 'admin') {
       const [workers, events, users] = await Promise.all([rows(env, 'Workers'), rows(env, 'Events'), rows(env, 'Users')]);
