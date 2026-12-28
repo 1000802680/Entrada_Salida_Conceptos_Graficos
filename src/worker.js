@@ -1,5 +1,5 @@
 const SHEETS = {
-  Users: ['id','entityId','entityName','name','email','passwordHash','salt','role','createdAt','active'],
+  Users: ['id','entityId','entityName','name','email','passwordHash','salt','role','createdAt','active','cedula','canScan'],
   Workers: ['id','entityId','name','cedula','qrToken','createdAt','active'],
   Events: ['id','entityId','workerId','workerName','cedula','type','occurredAt','operatorId','operatorName','localDate'],
   Entities: ['id','name','createdAt']
@@ -28,6 +28,7 @@ function localDate(date = new Date()) { return new Intl.DateTimeFormat('en-CA', 
 
 async function digestPassword(password, salt) {
   const material = await crypto.subtle.importKey('raw', utf8(password), 'PBKDF2', false, ['deriveBits']);
+  // Cloudflare Workers rejects PBKDF2 iteration counts above 100,000.
   const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt: utf8(salt), iterations: 100000, hash: 'SHA-256' }, material, 256);
   return b64(bits);
 }
@@ -69,10 +70,27 @@ async function requireSheets(env) {
   const required = ['GOOGLE_SERVICE_ACCOUNT_EMAIL', 'GOOGLE_PRIVATE_KEY', 'GOOGLE_SHEET_ID', 'SESSION_SECRET'];
   const missing = required.filter(name => !env[name]);
   if (missing.length) throw new Error(`Faltan variables de producción en Cloudflare: ${missing.join(', ')}.`);
+  const columns = await sheets(env, `/values/${encodeURIComponent('Users!K1:L1')}`);
+  if (columns.values?.[0]?.[0] !== 'cedula' || columns.values?.[0]?.[1] !== 'canScan') {
+    await sheets(env, `/values/${encodeURIComponent('Users!K1:L1')}?valueInputOption=RAW`, { method: 'PUT', body: JSON.stringify({ values: [['cedula', 'canScan']] }) });
+  }
+}
+
+function normalizeCedula(value) { return String(value || '').trim().replace(/\s+/g, ''); }
+
+async function updateUserAccess(env, targetId, cedula, canScan) {
+  const result = await sheets(env, `/values/${encodeURIComponent('Users!A1:L')}`);
+  const values = result.values || [];
+  const rowIndex = values.findIndex((row, index) => index > 0 && row[0] === targetId);
+  if (rowIndex < 1) return false;
+  await sheets(env, `/values/${encodeURIComponent(`Users!K${rowIndex + 1}:L${rowIndex + 1}`)}?valueInputOption=RAW`, {
+    method: 'PUT', body: JSON.stringify({ values: [[cedula, canScan ? 'true' : 'false']] })
+  });
+  return true;
 }
 
 async function makeSession(user, env) {
-  const payload = b64(utf8(JSON.stringify({ sub: user.id, entityId: user.entityId, name: user.name, email: user.email, role: user.role, exp: Date.now() + 12 * 60 * 60 * 1000 })));
+  const payload = b64(utf8(JSON.stringify({ sub: user.id, entityId: user.entityId, name: user.name, email: user.email, cedula: user.cedula, role: user.role, canScan: user.role === 'admin' || user.canScan === 'true', exp: Date.now() + 12 * 60 * 60 * 1000 })));
   const key = await hmacKey(env.SESSION_SECRET);
   return `${payload}.${b64(await crypto.subtle.sign('HMAC', key, utf8(payload)))}`;
 }
@@ -111,54 +129,65 @@ async function api(request, env) {
       if (String(body.setupKey || '') !== env.BOOTSTRAP_SETUP_KEY) return fail('La clave inicial no es correcta.', 403);
       const name = String(body.name || '').trim();
       const entityName = String(body.entityName || '').trim();
-      const email = String(body.email || '').trim().toLowerCase();
+      const cedula = normalizeCedula(body.cedula);
       const password = String(body.password || '');
-      if (!name || !entityName || !email || password.length < 10) return fail('Completa los datos. La contraseña debe tener al menos 10 caracteres.');
+      if (!name || !entityName || !cedula || password.length < 10) return fail('Completa los datos. La contraseña debe tener al menos 10 caracteres.');
       const entityId = id();
       const salt = b64(crypto.getRandomValues(new Uint8Array(16)));
-      const user = { id: id(), entityId, entityName, name, email, passwordHash: await digestPassword(password, salt), salt, role: 'admin', createdAt: new Date().toISOString(), active: 'true' };
+      const user = { id: id(), entityId, entityName, name, email: '', passwordHash: await digestPassword(password, salt), salt, role: 'admin', createdAt: new Date().toISOString(), active: 'true', cedula, canScan: 'true' };
       await append(env, 'Entities', { id: entityId, name: entityName, createdAt: new Date().toISOString() });
       await append(env, 'Users', user);
-      return json({ token: await makeSession(user, env), user: { name, email, role: 'admin', entityName } }, 201);
+      return json({ token: await makeSession(user, env), user: { name, email: '', cedula, role: 'admin', canScan: true, entityName } }, 201);
     }
     if (request.method === 'POST' && path === 'register') {
       const body = await request.json();
       const name = String(body.name || '').trim();
-      const cedula = String(body.cedula || '').trim();
-      const email = String(body.email || '').trim().toLowerCase();
+      const cedula = normalizeCedula(body.cedula);
       const password = String(body.password || '');
-      if (!name || !cedula || !email || password.length < 10) return fail('Completa todos los datos. La contraseña debe tener al menos 10 caracteres.');
+      if (!name || !cedula || password.length < 10) return fail('Completa los datos. La contraseña debe tener al menos 10 caracteres.');
       const [users, workers, entities] = await Promise.all([rows(env, 'Users'), rows(env, 'Workers'), rows(env, 'Entities')]);
       const activeEntities = entities.filter(item => item.id && item.name);
       if (activeEntities.length !== 1) return fail('La entidad debe estar configurada antes de permitir el registro. Contacta al administrador.', 409);
       const entity = activeEntities[0];
-      if (users.some(item => item.email.toLowerCase() === email && item.active !== 'false')) return fail('Ese correo ya está registrado.', 409);
+      if (users.some(item => normalizeCedula(item.cedula) === cedula && item.active !== 'false')) return fail('Ya existe una cuenta con esa cédula.', 409);
       const existingWorker = workers.find(item => item.entityId === entity.id && item.cedula === cedula && item.active !== 'false');
       if (existingWorker && users.some(item => item.id === existingWorker.id && item.active !== 'false')) return fail('Ya existe una cuenta activa con esa cédula.', 409);
       const userId = existingWorker?.id || id();
       const salt = b64(crypto.getRandomValues(new Uint8Array(16)));
       const worker = existingWorker || { id: userId, entityId: entity.id, name, cedula, qrToken: id(), createdAt: new Date().toISOString(), active: 'true' };
-      const user = { id: userId, entityId: entity.id, entityName: entity.name, name: worker.name, email, passwordHash: await digestPassword(password, salt), salt, role: 'worker', createdAt: new Date().toISOString(), active: 'true' };
+      const user = { id: userId, entityId: entity.id, entityName: entity.name, name: worker.name, email: '', passwordHash: await digestPassword(password, salt), salt, role: 'worker', createdAt: new Date().toISOString(), active: 'true', cedula, canScan: 'false' };
       if (!existingWorker) await append(env, 'Workers', worker);
       await append(env, 'Users', user);
-      return json({ token: await makeSession(user, env), user: { name: user.name, email, role: 'worker', entityName: entity.name } }, 201);
+      return json({ token: await makeSession(user, env), user: { name: user.name, email: '', cedula, role: 'worker', canScan: false, entityName: entity.name } }, 201);
     }
     if (request.method === 'POST' && path === 'login') {
       const body = await request.json();
-      const email = String(body.email || '').trim().toLowerCase();
-      const user = (await rows(env, 'Users')).find(u => u.email.toLowerCase() === email && u.active !== 'false');
-      if (!user || await digestPassword(String(body.password || ''), user.salt) !== user.passwordHash) return fail('Correo o contraseña incorrectos.', 401);
-      return json({ token: await makeSession(user, env), user: { name: user.name, email: user.email, role: user.role, entityName: user.entityName } });
+      const identifier = String(body.cedula || body.identifier || '').trim();
+      const cedula = normalizeCedula(identifier);
+      if (!cedula) return fail('Escribe tu número de cédula.', 400);
+      const [users, workers] = await Promise.all([rows(env, 'Users'), rows(env, 'Workers')]);
+      const user = users.find(item => item.active !== 'false' && (
+        normalizeCedula(item.cedula) === cedula ||
+        (!item.cedula && workers.some(worker => worker.id === item.id && normalizeCedula(worker.cedula) === cedula)) ||
+        (!item.cedula && identifier.includes('@') && String(item.email || '').toLowerCase() === identifier.toLowerCase())
+      ));
+      if (!user || await digestPassword(String(body.password || ''), user.salt) !== user.passwordHash) return fail('Cédula o contraseña incorrectas.', 401);
+      const worker = user.role === 'worker' ? workers.find(item => item.id === user.id) : null;
+      const signedUser = worker && !user.cedula ? { ...user, cedula: worker.cedula } : user;
+      return json({ token: await makeSession(signedUser, env), user: { name: user.name, email: user.email, cedula: signedUser.cedula || '', role: user.role, canScan: user.role === 'admin' || user.canScan === 'true', entityName: user.entityName } });
     }
-    const user = await currentUser(request, env);
-    if (!user) return fail('Inicia sesión para continuar.', 401);
-    if (request.method === 'GET' && path === 'me') return json({ name: user.name, email: user.email, role: user.role, entityName: user.entityName });
+    const session = await currentUser(request, env);
+    if (!session) return fail('Inicia sesión para continuar.', 401);
+    const account = (await rows(env, 'Users')).find(item => item.id === session.sub && item.entityId === session.entityId && item.active !== 'false');
+    if (!account) return fail('La cuenta ya no está activa. Inicia sesión nuevamente.', 401);
+    const user = { ...session, name: account.name, email: account.email, cedula: account.cedula || session.cedula || '', role: account.role, canScan: account.role === 'admin' || account.canScan === 'true', entityName: account.entityName };
+    if (request.method === 'GET' && path === 'me') return json({ name: user.name, email: user.email, cedula: user.cedula, role: user.role, canScan: user.canScan, entityName: user.entityName });
     if (request.method === 'GET' && path === 'my-qr') {
       const worker = (await rows(env, 'Workers')).find(item => item.id === user.sub && item.entityId === user.entityId && item.active !== 'false');
       return worker ? json({ token: worker.qrToken, name: worker.name, cedula: worker.cedula }) : fail('No encontramos un QR asociado a tu cuenta.', 404);
     }
-    if (user.role === 'worker' && path !== 'my-qr' && path !== 'me') return fail('Tu cuenta solo permite consultar tu QR personal.', 403);
-    if (user.role !== 'admin' && (path === 'users' || path.startsWith('workers') || path === 'export')) return fail('No tienes permiso para administrar estos datos.', 403);
+    if (user.role !== 'admin' && path !== 'my-qr' && path !== 'me' && !(user.canScan && request.method === 'POST' && path === 'scan')) return fail('Tu cuenta solo permite consultar su QR personal.', 403);
+    if (user.role !== 'admin' && (path === 'users' || path.startsWith('users/') || path === 'workers' || path.startsWith('workers/') || path === 'events' || path === 'export')) return fail('Solo el administrador puede consultar o cambiar esta información.', 403);
 
     if (request.method === 'GET' && path === 'workers') {
       const list = await rows(env, 'Workers');
@@ -180,17 +209,23 @@ async function api(request, env) {
       return worker ? json({ token: worker.qrToken, name: worker.name, cedula: worker.cedula }) : fail('No se encontró la persona.', 404);
     }
     if (request.method === 'GET' && path === 'users') {
-      return json((await rows(env, 'Users')).filter(u => u.entityId === user.entityId && u.active !== 'false').map(({ id, name, email, role, createdAt }) => ({ id, name, email, role, createdAt })));
+      return json((await rows(env, 'Users')).filter(u => u.entityId === user.entityId && u.active !== 'false').map(({ id, name, role, createdAt, cedula, canScan }) => ({ id, name, role, createdAt, cedula: cedula || '', canScan: role === 'admin' || canScan === 'true' })));
+    }
+    if (request.method === 'PUT' && path.startsWith('users/') && path.endsWith('/access')) {
+      const targetId = path.split('/')[1];
+      const body = await request.json();
+      const cedula = normalizeCedula(body.cedula);
+      const canScan = body.canScan === true;
+      if (!cedula) return fail('La cédula es obligatoria.');
+      const users = await rows(env, 'Users');
+      const target = users.find(item => item.id === targetId && item.entityId === user.entityId && item.active !== 'false');
+      if (!target) return fail('No encontramos ese usuario activo.', 404);
+      if (users.some(item => item.id !== targetId && item.entityId === user.entityId && item.active !== 'false' && normalizeCedula(item.cedula) === cedula)) return fail('Esa cédula ya está asignada a otra cuenta.', 409);
+      if (!await updateUserAccess(env, targetId, cedula, target.role === 'admin' || canScan)) return fail('No se pudo guardar el acceso del usuario.', 500);
+      return json({ ok: true, cedula, canScan: target.role === 'admin' || canScan });
     }
     if (request.method === 'POST' && path === 'users') {
-      const body = await request.json();
-      const name = String(body.name || '').trim(), email = String(body.email || '').trim().toLowerCase(), password = String(body.password || '');
-      if (!name || !email || password.length < 10) return fail('Completa los datos. La contraseña debe tener al menos 10 caracteres.');
-      const existing = await rows(env, 'Users');
-      if (existing.some(u => u.email.toLowerCase() === email)) return fail('Ese correo ya tiene una cuenta.', 409);
-      const salt = b64(crypto.getRandomValues(new Uint8Array(16)));
-      await append(env, 'Users', { id: id(), entityId: user.entityId, entityName: user.entityName, name, email, passwordHash: await digestPassword(password, salt), salt, role: 'operator', createdAt: new Date().toISOString(), active: 'true' });
-      return json({ ok: true }, 201);
+      return fail('Las personas crean su propia cuenta desde “Crear mi cuenta de trabajador”.', 410);
     }
     if (request.method === 'GET' && path === 'events') {
       const list = await rows(env, 'Events');
@@ -238,3 +273,4 @@ export default {
     return env.ASSETS.fetch(request);
   }
 };
+
