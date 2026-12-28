@@ -25,3 +25,24 @@
 .auth-card-split .notice{line-height:1.5;color:#748794}
 @media(max-width:760px){.auth-wrap{padding:14px}.auth-card-split{width:min(100%,520px);min-height:0;grid-template-columns:1fr}.auth-brand{padding:22px 25px;min-height:170px;flex-direction:row;align-items:center;gap:20px}.auth-logo{width:105px;flex:0 0 105px;border-radius:16px}.auth-brand-copy h2{font-size:21px;margin:7px 0}.auth-brand-copy p{font-size:12px}.auth-brand-copy span{font-size:9px}.auth-content{padding:28px 25px 32px}}
 @media(max-width:390px){.auth-brand{padding:18px;gap:14px}.auth-logo{width:84px;flex-basis:84px}.auth-brand-copy h2{font-size:18px}.auth-content{padding:24px 19px}}
+
+
+/* Extend the company blue identity across the signed-in application. */
+:root{color:#183041;background:#f2f7fa}
+body{background:#f2f7fa}
+.brand-mark{background:#087fae}
+.primary{background:#087fae;color:#fff}
+.primary:hover{background:#06668f}
+.secondary{background:#e7f2f7;color:#075e82}
+.link-button{color:#087fae}
+.tab.active{color:#087fae;border-color:#087fae}
+.field input:focus,.field select:focus{border-color:#0782b4;box-shadow:0 0 0 3px #0782b41c}
+.topbar{border-bottom-color:#dbe8ef}
+.tabs{border-bottom-color:#d6e4ec}
+.panel{border-color:#dce8ef;box-shadow:0 5px 18px #174a6610}
+.scanner-box{background:#f4f9fc;border-color:#c5dbe7}
+.scanner-placeholder{color:#718797}
+.scanner-placeholder strong{color:#164760}
+.badge{background:#e5f2f8;color:#075e82}
+.metric{background:#eef5f9}
+#toast{background:#07577d}
