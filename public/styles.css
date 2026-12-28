@@ -157,3 +157,7 @@ body{background:#f2f7fa}
 
 .delete-user-account{min-height:38px;border:1px solid #e5b8b3;border-radius:10px;background:#fff2f0;color:#a52e24;font-weight:750;padding:8px 11px;transition:background .15s ease,transform .15s ease}
 .delete-user-account:hover{background:#ffe4e1;transform:translateY(-1px)}
+
+.scan-layout.scan-compact.scan-with-history{grid-template-columns:minmax(280px,1fr) minmax(280px,1fr)}
+.scan-layout.scan-with-history #recent-events{max-height:520px;overflow:auto}
+@media(max-width:800px){.scan-layout.scan-compact.scan-with-history{grid-template-columns:1fr}}
