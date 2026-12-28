@@ -16,7 +16,7 @@ Antes de usar la aplicación, crea cuatro pestañas con estos nombres y encabeza
 
 | Pestaña | Encabezados |
 | --- | --- |
-| `Users` | `id`, `entityId`, `entityName`, `name`, `email`, `passwordHash`, `salt`, `role`, `createdAt`, `active` |
+| `Users` | `id`, `entityId`, `entityName`, `name`, `email`, `passwordHash`, `salt`, `role`, `createdAt`, `active`, `cedula`, `canScan` |
 | `Workers` | `id`, `entityId`, `name`, `cedula`, `qrToken`, `createdAt`, `active` |
 | `Events` | `id`, `entityId`, `workerId`, `workerName`, `cedula`, `type`, `occurredAt`, `operatorId`, `operatorName`, `localDate` |
 | `Entities` | `id`, `name`, `createdAt` |
@@ -51,8 +51,9 @@ Puedes agregarlos desde la terminal con `npx wrangler secret put GOOGLE_SERVICE_
 
 ## Funcionamiento de la primera versión
 
-- El administrador configura la entidad y puede precargar trabajadores. Después, cada trabajador puede crear su propia cuenta con nombre, cédula, correo y contraseña; el sistema vincula la cuenta a la cédula existente o crea el registro de trabajador y genera un QR personal.
-- Los trabajadores pueden iniciar sesión para consultar e imprimir su QR. Las cuentas de operador, creadas por el administrador, pueden registrar asistencia y consultar la actividad reciente de su entidad.
+- El administrador configura la entidad y registra su cédula. Después, cada persona puede crear su propia cuenta con nombre, cédula y contraseña, sin correo electrónico. El sistema vincula la cuenta con un trabajador existente o crea el registro de trabajador y genera un QR personal.
+- Al registrarse, cada trabajador solo puede consultar e imprimir su QR. Desde **Usuarios**, el administrador puede guardar o corregir la cédula y elegir si esa cuenta también puede escanear códigos QR. El permiso de escaneo se puede retirar desde el mismo lugar.
+- El administrador conserva el acceso a todas las pestañas. Las cuentas autorizadas para escanear solo pueden registrar asistencia; no pueden consultar el listado de trabajadores, los eventos ni los reportes.
 - Cada trabajador recibe un QR aleatorio. El QR no contiene la cédula; el servidor relaciona el código con el registro privado.
 - El operador escanea el QR o ingresa el código desde el panel.
 - El primer escaneo del día registra entrada y el segundo salida. Un tercer registro se rechaza; entradas sin salida quedan visibles como incompletas.
@@ -61,4 +62,5 @@ Puedes agregarlos desde la terminal con `npx wrangler secret put GOOGLE_SERVICE_
 
 ## Alcance y siguientes mejoras
 
-Esta base asume una entidad por instalación, autorregistro de trabajadores, cuentas de operador creadas por el administrador, una entrada y una salida por fecha de Colombia, conexión a internet para escanear y una hoja de Google Sheets administrada por la entidad. Las escrituras de Google Sheets no son transaccionales: solicitudes simultáneas pueden duplicar registros, y dos configuraciones iniciales simultáneas podrían crear más de un administrador. Para garantizar exclusión mutua en esos flujos, se debe migrar la escritura principal a Cloudflare D1 (o añadir un coordinador durable) y usar Sheets como exportación o sincronización. Los turnos nocturnos, pausas, edición con auditoría y funcionamiento sin conexión requieren definir reglas antes de ampliar el modelo.
+Esta base asume una entidad por instalación, autorregistro de trabajadores, autorización administrativa para escanear, una entrada y una salida por fecha de Colombia, conexión a internet para escanear y una hoja de Google Sheets administrada por la entidad. En la pestaña `Users`, la aplicación añade los encabezados `cedula` y `canScan` en K1:L1 si todavía no existen. Las escrituras de Google Sheets no son transaccionales: solicitudes simultáneas pueden duplicar registros, y dos configuraciones iniciales simultáneas podrían crear más de un administrador. Para garantizar exclusión mutua en esos flujos, se debe migrar la escritura principal a Cloudflare D1 (o añadir un coordinador durable) y usar Sheets como exportación o sincronización. Los turnos nocturnos, pausas, edición con auditoría y funcionamiento sin conexión requieren definir reglas antes de ampliar el modelo.
+
