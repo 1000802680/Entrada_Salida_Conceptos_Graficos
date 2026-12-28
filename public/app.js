@@ -3,7 +3,7 @@ const app = document.querySelector('#app');
 const toastNode = document.querySelector('#toast');
 // Session tokens stay isolated per browser tab instead of being shared across accounts.
 localStorage.removeItem('attendance_token');
-const state = { token: sessionStorage.getItem('attendance_token'), user: null, tab: 'scan', workers: [], events: [], users: [], report: [], scanner: null, cameraDevices: [], scanBusy: false, lastCameraToken: '', myQr: null, lastSeenAttendanceEventId: null, myQrPollTimer: null, passwordResetPollTimer: null, seenResetRequests: new Set() };
+const state = { token: sessionStorage.getItem('attendance_token'), user: null, tab: 'scan', workers: [], events: [], users: [], report: [], scanner: null, cameraDevices: [], scanBusy: false, lastCameraToken: '', myQr: null, reminderSettings: null, lastSeenAttendanceEventId: null, myQrPollTimer: null, passwordResetPollTimer: null, seenResetRequests: new Set() };
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmtTime = value => value ? new Intl.DateTimeFormat('es-CO',{timeZone:'America/Bogota',hour:'2-digit',minute:'2-digit'}).format(new Date(value)) : '—';
 const fmtDate = value => value ? new Intl.DateTimeFormat('es-CO',{timeZone:'America/Bogota',year:'numeric',month:'short',day:'numeric'}).format(new Date(`${value}T12:00:00-05:00`)) : '—';
@@ -49,13 +49,13 @@ async function loadData(){
   state.workers=data.workers;state.events=data.events;state.report=data.report;state.users=data.users;
 }
 async function renderDashboard(){
-  try{if(state.user.role==='admin')await loadData();else if(state.user.role==='worker'){state.myQr=await api('my-qr');state.lastSeenAttendanceEventId=state.myQr.latestEvent?.id||null;state.events=[];state.workers=[];state.users=[];state.report=[];if(!state.user.canScan&&!['qr','history'].includes(state.tab))state.tab='qr';else if(state.user.canScan&&!['qr','history','scan'].includes(state.tab))state.tab='qr'}else{state.myQr=null;state.events=[];state.workers=[];state.users=[];state.report=[];state.tab=state.user.canScan?'scan':'access'}}catch(error){app.innerHTML=`<div class="auth-wrap"><div class="auth-card"><h1>No se pudo cargar</h1><p class="error">${esc(error.message)}</p><button class="primary" onclick="location.reload()">Reintentar</button></div></div>`;return}
+  try{if(state.user.role==='admin'){await loadData();if(state.tab==='reminders')state.reminderSettings=await api('reminder-settings')}else if(state.user.role==='worker'){state.myQr=await api('my-qr');state.reminderSettings=state.myQr.reminderSettings||null;state.lastSeenAttendanceEventId=state.myQr.latestEvent?.id||null;checkAttendanceReminder(state.myQr);state.events=[];state.workers=[];state.users=[];state.report=[];if(!state.user.canScan&&!['qr','history'].includes(state.tab))state.tab='qr';else if(state.user.canScan&&!['qr','history','scan'].includes(state.tab))state.tab='qr'}else{state.myQr=null;state.events=[];state.workers=[];state.users=[];state.report=[];state.tab=state.user.canScan?'scan':'access'}}catch(error){app.innerHTML=`<div class="auth-wrap"><div class="auth-card"><h1>No se pudo cargar</h1><p class="error">${esc(error.message)}</p><button class="primary" onclick="location.reload()">Reintentar</button></div></div>`;return}
   const isAdmin=state.user.role==='admin';
-  const tabs=isAdmin?[['scan','Registrar'],['workers','Trabajadores'],['report','Reporte'],['users','Usuarios']]:state.user.role==='worker'?(state.user.canScan?[['qr','Mi QR'],['history','Mis registros'],['scan','Escanear']]:[['qr','Mi QR'],['history','Mis registros']]):(state.user.canScan?[['scan','Escanear']]:[]);
-  const validTabs=isAdmin?['scan','workers','report','users']:state.user.role==='worker'?(state.user.canScan?['qr','history','scan']:['qr','history']):(state.user.canScan?['scan']:['access']);
+  const tabs=isAdmin?[['scan','Registrar'],['workers','Trabajadores'],['report','Reporte'],['users','Usuarios'],['reminders','Recordatorio']]:state.user.role==='worker'?(state.user.canScan?[['qr','Mi QR'],['history','Mis registros'],['scan','Escanear']]:[['qr','Mi QR'],['history','Mis registros']]):(state.user.canScan?[['scan','Escanear']]:[]);
+  const validTabs=isAdmin?['scan','workers','report','users','reminders']:state.user.role==='worker'?(state.user.canScan?['qr','history','scan']:['qr','history']):(state.user.canScan?['scan']:['access']);
   if(!validTabs.includes(state.tab))state.tab=isAdmin?'scan':state.user.role==='worker'?'qr':state.user.canScan?'scan':'access';
   localStorage.setItem(`attendance_tab_${state.user.id}`,state.tab);
-  app.innerHTML=`<div class="app-shell"><header class="topbar"><div class="brand"><img class="brand-logo" src="${LOGO_DATA_URL}" alt="Conceptos Gráficos"><div><div class="brand-name">Control de asistencia</div><div class="brand-sub">${esc(state.user.entityName)}</div></div></div><div class="user-actions"><span class="user-name">${esc(state.user.name)}</span><button class="logout-button" id="logout"><span aria-hidden="true">↪</span> Cerrar sesión</button></div></header><div class="content"><div class="page-heading"><div><h1>${state.tab==='scan'?'Registro diario':state.tab==='qr'?'Mi QR':state.tab==='history'?'Mis registros':state.tab==='workers'?'Trabajadores':state.tab==='report'?'Horas trabajadas':state.tab==='access'?'Acceso pendiente':'Usuarios del sistema'}</h1><p>${state.tab==='scan'?'Escanea el QR para registrar entrada o salida.':state.tab==='report'?'Consulta las jornadas y descarga el reporte.':state.tab==='qr'?'Tu código personal para registrar asistencia.':state.tab==='history'?'Consulta la hora de tus entradas y salidas, sin acumulado de horas.':state.tab==='access'?'Solicita al administrador que active el escáner si lo necesitas.':'Administra el acceso y la información de tu equipo.'}</p></div></div><nav class="tabs">${tabs.map(([key,label])=>`<button class="tab ${state.tab===key?'active':''}" data-tab="${key}">${label}</button>`).join('')}</nav><div id="view">${renderView()}</div></div></div>`;
+  app.innerHTML=`<div class="app-shell"><header class="topbar"><div class="brand"><img class="brand-logo" src="${LOGO_DATA_URL}" alt="Conceptos Gráficos"><div><div class="brand-name">Control de asistencia</div><div class="brand-sub">${esc(state.user.entityName)}</div></div></div><div class="user-actions"><span class="user-name">${esc(state.user.name)}</span><button class="logout-button" id="logout"><span aria-hidden="true">↪</span> Cerrar sesión</button></div></header><div class="content"><div class="page-heading"><div><h1>${state.tab==='scan'?'Registro diario':state.tab==='qr'?'Mi QR':state.tab==='history'?'Mis registros':state.tab==='workers'?'Trabajadores':state.tab==='report'?'Horas trabajadas':state.tab==='access'?'Acceso pendiente':state.tab==='reminders'?'Recordatorios y horario':'Usuarios del sistema'}</h1><p>${state.tab==='scan'?'Escanea el QR para registrar entrada o salida.':state.tab==='report'?'Consulta las jornadas y descarga el reporte.':state.tab==='qr'?'Tu código personal para registrar asistencia.':state.tab==='history'?'Consulta la hora de tus entradas y salidas, sin acumulado de horas.':state.tab==='access'?'Solicita al administrador que active el escáner si lo necesitas.':state.tab==='reminders'?'Configura la jornada laboral y los avisos de entrada y salida.':'Administra el acceso y la información de tu equipo.'}</p></div></div><nav class="tabs">${tabs.map(([key,label])=>`<button class="tab ${state.tab===key?'active':''}" data-tab="${key}">${label}</button>`).join('')}</nav><div id="view">${renderView()}</div></div></div>`;
   document.querySelector('#logout').onclick=logout;
   document.querySelectorAll('[data-tab]').forEach(button=>button.onclick=()=>{state.tab=button.dataset.tab;localStorage.setItem(`attendance_tab_${state.user.id}`,state.tab);stopScanner();renderDashboard()});
   bindView();
@@ -94,13 +94,38 @@ function startPasswordResetPolling(){
   },20000);
 }
 function stopMyQrPolling(){if(state.myQrPollTimer){clearInterval(state.myQrPollTimer);state.myQrPollTimer=null}}
+function attendanceReminderCheck(data){
+  const settings=data?.reminderSettings;
+  if(!settings?.remindersEnabled)return;
+  const parts=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:'America/Bogota',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date()).map(part=>[part.type,part.value]));
+  const weekday=new Intl.DateTimeFormat('en-US',{timeZone:'America/Bogota',weekday:'long'}).format(new Date());
+  const today=`${parts.year}-${parts.month}-${parts.day}`;
+  const nowMinutes=Number(parts.hour)*60+Number(parts.minute);
+  const dayIndex={Monday:1,Tuesday:2,Wednesday:3,Thursday:4,Friday:5,Saturday:6,Sunday:0}[weekday];
+  if(dayIndex===0||dayIndex===6&&!settings.saturdayEnabled)return;
+  const start=String(dayIndex===6?settings.saturdayStartTime:settings.startTime||'07:00').split(':').map(Number);
+  const endText=dayIndex===6?settings.saturdayEndTime:dayIndex===1?settings.mondayEndTime:settings.weekdayEndTime;
+  const end=String(endText||'16:30').split(':').map(Number);
+  const entryMinute=start[0]*60+start[1]+15;
+  const exitMinute=end[0]*60+end[1]+15;
+  const attendance=(data.attendance||[]).find(item=>item.date===today);
+  const keyBase=`attendance-reminder-${state.user.id}-${today}-`;
+  if(!attendance?.entry&&nowMinutes>=entryMinute){
+    const key=keyBase+'entry';
+    if(!localStorage.getItem(key)){localStorage.setItem(key,'1');toast('Recordatorio: aún no aparece tu entrada de hoy. Si ya marcaste, espera un momento a que se sincronice.')}
+  }else if(attendance?.entry&&!attendance?.exit&&nowMinutes>=exitMinute){
+    const key=keyBase+'exit';
+    if(!localStorage.getItem(key)){localStorage.setItem(key,'1');toast('Recordatorio: aún no aparece tu salida de hoy.')}
+  }
+}
 function startMyQrPolling(){
   stopMyQrPolling();
-  if(state.user?.role!=='worker'||state.tab!=='qr')return;
+  if(state.user?.role!=='worker')return;
   state.myQrPollTimer=setInterval(async()=>{
-    if(state.user?.role!=='worker'||state.tab!=='qr'){stopMyQrPolling();return}
+    if(state.user?.role!=='worker'){stopMyQrPolling();return}
     try{
       const data=await api('my-qr');
+      attendanceReminderCheck(data);
       const latest=data.latestEvent;
       if(latest?.id&&latest.id!==state.lastSeenAttendanceEventId){
         state.lastSeenAttendanceEventId=latest.id;
@@ -110,11 +135,34 @@ function startMyQrPolling(){
         if(notice){notice.textContent=message;notice.hidden=false}
         toast(message);
       }
-      state.myQr=data;
+      state.myQr=data;state.reminderSettings=data.reminderSettings||state.reminderSettings;
     }catch{}
-  },15000);
+  },state.tab==='qr'?15000:60000);
+}
+function renderReminderSettings(){
+  const s=state.reminderSettings||{startTime:'07:00',mondayEndTime:'16:00',weekdayEndTime:'16:30',saturdayEnabled:false,saturdayStartTime:'07:00',saturdayEndTime:'12:00',remindersEnabled:true,reminderDelayMinutes:15};
+  return `<section class="panel reminder-settings-panel"><div class="panel-head"><div><h2>Horario de trabajo</h2><p>Los avisos se muestran al trabajador cuando la aplicación está abierta.</p></div><span class="schedule-badge">Aviso después de 15 minutos</span></div><div class="schedule-grid"><label class="field">Inicio de jornada (lunes a viernes)<input id="schedule-start" type="time" value="${esc(s.startTime)}"></label><label class="field">Salida del lunes<input id="schedule-monday-end" type="time" value="${esc(s.mondayEndTime)}"></label><label class="field">Salida de martes a viernes<input id="schedule-weekday-end" type="time" value="${esc(s.weekdayEndTime)}"></label></div><div class="schedule-option"><label class="check-field"><input id="schedule-reminders-enabled" type="checkbox" ${s.remindersEnabled?'checked':''}> Activar recordatorios de entrada y salida</label><p>Se recuerda la entrada 15 minutos después del inicio y la salida 15 minutos después del cierre de la jornada.</p></div><div class="schedule-option saturday-option"><label class="check-field"><input id="schedule-saturday-enabled" type="checkbox" ${s.saturdayEnabled?'checked':''}> Habilitar horario opcional para los sábados</label><p>Si no se activa, no se enviarán recordatorios los sábados.</p><div class="schedule-grid saturday-times"><label class="field">Inicio del sábado<input id="schedule-saturday-start" type="time" value="${esc(s.saturdayStartTime)}"></label><label class="field">Fin del sábado<input id="schedule-saturday-end" type="time" value="${esc(s.saturdayEndTime)}"></label></div></div><div class="schedule-actions"><button class="primary" id="save-schedule" type="button">Guardar horario</button><button class="secondary" id="reset-schedule" type="button">Restablecer horario predeterminado</button></div></section>`;
+}
+function readReminderSettings(){
+  return {startTime:document.querySelector('#schedule-start').value,mondayEndTime:document.querySelector('#schedule-monday-end').value,weekdayEndTime:document.querySelector('#schedule-weekday-end').value,saturdayEnabled:document.querySelector('#schedule-saturday-enabled').checked,saturdayStartTime:document.querySelector('#schedule-saturday-start').value,saturdayEndTime:document.querySelector('#schedule-saturday-end').value,remindersEnabled:document.querySelector('#schedule-reminders-enabled').checked,reminderDelayMinutes:15};
+}
+function bindReminderSettings(){
+  const saturday=document.querySelector('#schedule-saturday-enabled');
+  const syncSaturday=()=>document.querySelectorAll('.saturday-times input').forEach(input=>input.disabled=!saturday.checked);
+  saturday.onchange=syncSaturday;syncSaturday();
+  document.querySelector('#save-schedule').onclick=()=>showScheduleConfirmation(readReminderSettings(),false);
+  document.querySelector('#reset-schedule').onclick=()=>showScheduleConfirmation({startTime:'07:00',mondayEndTime:'16:00',weekdayEndTime:'16:30',saturdayEnabled:false,saturdayStartTime:'07:00',saturdayEndTime:'12:00',remindersEnabled:true,reminderDelayMinutes:15},true);
+}
+function showScheduleConfirmation(settings,isReset){
+  const modal=document.createElement('div');modal.className='qr-modal admin-action-modal';
+  modal.innerHTML='<section class="qr-card reset-password-card admin-confirm-card" role="dialog" aria-modal="true"><div class="eyebrow">Horario de la empresa</div><h2>'+(isReset?'Restablecer horario':'Guardar horario')+'</h2><div id="schedule-confirm-step"><p class="muted">'+(isReset?'Se restaurarán los horarios predeterminados.':'¿Deseas guardar estos horarios y recordatorios?')+'</p><div class="confirm-actions"><button class="primary" id="schedule-yes" type="button">Sí, continuar</button><button class="secondary" id="schedule-no" type="button">No, cancelar</button></div></div><div id="schedule-password-step" hidden><p class="muted">Confirma con la contraseña del administrador.</p><div id="schedule-error"></div><form id="schedule-form" class="form"><label class="field">Contraseña del administrador<input name="adminPassword" type="password" required autocomplete="current-password"></label><div class="modal-actions"><button class="primary" type="submit">Confirmar y guardar</button><button class="secondary" id="schedule-cancel" type="button">Cancelar</button></div></form></div></section>';
+  document.body.append(modal);const close=()=>modal.remove();
+  modal.querySelector('#schedule-no').onclick=close;modal.querySelector('#schedule-cancel').onclick=close;modal.onclick=e=>{if(e.target===modal)close()};
+  modal.querySelector('#schedule-yes').onclick=()=>{modal.querySelector('#schedule-confirm-step').hidden=true;modal.querySelector('#schedule-password-step').hidden=false;modal.querySelector('[name="adminPassword"]').focus()};
+  modal.querySelector('#schedule-form').onsubmit=async e=>{e.preventDefault();const adminPassword=new FormData(e.currentTarget).get('adminPassword');try{await api('reminder-settings',{method:'PUT',body:JSON.stringify({...settings,adminPassword})});modal.remove();toast(isReset?'Horario predeterminado restaurado.':'Horario guardado.');await renderDashboard()}catch(error){modal.querySelector('#schedule-error').innerHTML='<div class="error">'+esc(error.message)+'</div>'}};
 }
 function renderView(){
+  if(state.tab==='reminders')return renderReminderSettings();
   if(state.tab==='access')return '<section class="panel"><h2>Acceso pendiente</h2><p class="muted">Tu cuenta todavía no tiene permiso para usar el escáner. Solicita al administrador que active ese acceso.</p></section>';
   if(state.tab==='qr'&&state.myQr)return `<section class="panel"><div class="panel-head"><div><h2>Tu QR de asistencia</h2><p>Muéstralo al responsable para registrar entrada y salida.</p></div></div><div id="qr-scan-notice" class="scan-confirmation" role="status" aria-live="polite" hidden></div><div class="qr-card-inline"><div id="my-qr-code"></div><h3>${esc(state.myQr.name)}</h3><p class="muted">Cédula ${esc(state.myQr.cedula)}</p><button class="secondary" id="print-my-qr">Imprimir QR</button></div></section>`;
   if(state.tab==='history'&&state.user.role==='worker')return `<section class="panel"><div class="panel-head"><div><h2>Mis entradas y salidas</h2><p>Solo ves las horas de tus registros personales.</p></div></div>${personalAttendanceTable(state.myQr?.attendance||[])}</section>`;
@@ -150,6 +198,7 @@ function bindView(){
     document.querySelectorAll('.reset-user-password').forEach(button=>button.onclick=()=>showResetPassword(button.dataset.id));
     bindPasswordResetRequestButtons();
   }
+  if(state.tab==='reminders'){bindReminderSettings()}
   if(state.tab==='report'){
     document.querySelector('#download-csv').onclick=downloadCsv;
     const refresh=()=>{document.querySelector('#report-results').innerHTML=reportTable(filteredReport())};
