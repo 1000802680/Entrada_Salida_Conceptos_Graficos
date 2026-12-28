@@ -266,20 +266,26 @@ async function api(request, env) {
 
     if (request.method === 'GET' && path === 'dashboard' && user.role === 'admin') {
       const [workers, events, users] = await Promise.all([rows(env, 'Workers'), rows(env, 'Events'), rows(env, 'Users')]);
-      const activeWorkers = workers.filter(item => item.entityId === user.entityId && item.active !== 'false');
-      const ownEvents = events.filter(item => item.entityId === user.entityId);
       const activeUsers = users.filter(item => item.entityId === user.entityId && item.active !== 'false');
+      const admins = activeUsers.filter(item => item.role === 'admin');
+      const isAdminWorker = item => admins.some(admin => admin.id === item.id || (admin.cedula && normalizeCedula(admin.cedula) === normalizeCedula(item.cedula)));
+      const activeWorkers = workers.filter(item => item.entityId === user.entityId && item.active !== 'false' && !isAdminWorker(item));
+      const adminWorkerIds = new Set(workers.filter(isAdminWorker).map(item => item.id));
+      const ownEvents = events.filter(item => item.entityId === user.entityId && !adminWorkerIds.has(item.workerId));
+      const adminIds = new Set(admins.map(item => item.id));
+      const displayEvents = ownEvents.map(item => adminIds.has(item.operatorId) ? { ...item, operatorName: 'Administrador' } : item);
       return json({
         workers: activeWorkers.map(({ qrToken, ...worker }) => worker),
-        events: ownEvents.sort((a, b) => b.occurredAt.localeCompare(a.occurredAt)),
+        events: displayEvents.sort((a, b) => b.occurredAt.localeCompare(a.occurredAt)),
         report: attendanceReport(activeWorkers, ownEvents),
         users: activeUsers.map(({ id, name, role, createdAt, cedula, canScan }) => ({ id, name, role, createdAt, cedula: cedula || '', canScan: role === 'admin' || canScan === 'true' }))
       });
     }
 
     if (request.method === 'GET' && path === 'workers') {
-      const list = await rows(env, 'Workers');
-      return json(list.filter(w => w.entityId === user.entityId && w.active !== 'false').map(({ qrToken, ...worker }) => worker));
+      const [list, users] = await Promise.all([rows(env, 'Workers'), rows(env, 'Users')]);
+      const admins = users.filter(item => item.entityId === user.entityId && item.active !== 'false' && item.role === 'admin');
+      return json(list.filter(w => w.entityId === user.entityId && w.active !== 'false' && !admins.some(admin => admin.id === w.id || (admin.cedula && normalizeCedula(admin.cedula) === normalizeCedula(w.cedula)))).map(({ qrToken, ...worker }) => worker));
     }
     if (request.method === 'POST' && path === 'workers') {
       const body = await request.json();
@@ -318,8 +324,11 @@ async function api(request, env) {
       return fail('Las personas crean su propia cuenta desde “Crear mi cuenta de trabajador”.', 410);
     }
     if (request.method === 'GET' && path === 'events') {
-      const list = await rows(env, 'Events');
-      return json(list.filter(e => e.entityId === user.entityId).sort((a, b) => b.occurredAt.localeCompare(a.occurredAt)));
+      const [list, workers, users] = await Promise.all([rows(env, 'Events'), rows(env, 'Workers'), rows(env, 'Users')]);
+      const admins = users.filter(item => item.entityId === user.entityId && item.active !== 'false' && item.role === 'admin');
+      const adminIds = new Set(admins.map(item => item.id));
+      const adminWorkerIds = new Set(workers.filter(item => item.entityId === user.entityId && admins.some(admin => admin.id === item.id || (admin.cedula && normalizeCedula(admin.cedula) === normalizeCedula(item.cedula)))).map(item => item.id));
+      return json(list.filter(e => e.entityId === user.entityId && !adminWorkerIds.has(e.workerId)).map(e => adminIds.has(e.operatorId) ? { ...e, operatorName: 'Administrador' } : e).sort((a, b) => b.occurredAt.localeCompare(a.occurredAt)));
     }
     if (request.method === 'POST' && path === 'scan') {
       const body = await request.json(), qrToken = String(body.token || '').trim();
@@ -340,15 +349,18 @@ async function api(request, env) {
           }
           type = 'salida';
         } else return fail('Ya existe un registro de entrada para hoy; no se puede guardar otra entrada.', 409);
-        const event = { id: id(), entityId: user.entityId, workerId: worker.id, workerName: worker.name, cedula: worker.cedula, type, occurredAt: new Date().toISOString(), operatorId: user.sub, operatorName: user.name, localDate: date };
+        const event = { id: id(), entityId: user.entityId, workerId: worker.id, workerName: worker.name, cedula: worker.cedula, type, occurredAt: new Date().toISOString(), operatorId: user.sub, operatorName: user.role === 'admin' ? 'Administrador' : user.name, localDate: date };
         await append(env, 'Events', event);
         return json(event, 201);
       });
     }
     if (request.method === 'GET' && path === 'export') {
       const [workers, events] = await Promise.all([rows(env, 'Workers'), rows(env, 'Events')]);
-      const activeWorkers = workers.filter(w => w.entityId === user.entityId && w.active !== 'false');
-      const ownEvents = events.filter(e => e.entityId === user.entityId);
+      const admins = (await rows(env, 'Users')).filter(item => item.entityId === user.entityId && item.active !== 'false' && item.role === 'admin');
+      const isAdminWorker = item => admins.some(admin => admin.id === item.id || (admin.cedula && normalizeCedula(admin.cedula) === normalizeCedula(item.cedula)));
+      const activeWorkers = workers.filter(w => w.entityId === user.entityId && w.active !== 'false' && !isAdminWorker(w));
+      const adminWorkerIds = new Set(workers.filter(isAdminWorker).map(item => item.id));
+      const ownEvents = events.filter(e => e.entityId === user.entityId && !adminWorkerIds.has(e.workerId));
       return json(attendanceReport(activeWorkers, ownEvents));
     }
     return fail('Ruta no encontrada.', 404);
