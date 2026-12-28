@@ -1,5 +1,5 @@
 const SHEETS = {
-  Users: ['id','entityId','entityName','name','email','passwordHash','salt','role','createdAt','active','cedula','canScan'],
+  Users: ['id','entityId','entityName','name','email','passwordHash','salt','role','createdAt','active','cedula','canScan','resetRequestedAt','resetRequestStatus'],
   Workers: ['id','entityId','name','cedula','qrToken','createdAt','active'],
   Events: ['id','entityId','workerId','workerName','cedula','type','occurredAt','operatorId','operatorName','localDate'],
   Entities: ['id','name','createdAt']
@@ -137,7 +137,7 @@ async function append(env, tab, record) {
   return result;
 }
 async function updateUserPassword(env, targetId, password) {
-  const result = await sheets(env, `/values/${encodeURIComponent('Users!A1:L')}`);
+  const result = await sheets(env, `/values/${encodeURIComponent('Users!A1:N')}`);
   const values = result.values || [];
   const rowIndex = values.findIndex((row, index) => index > 0 && row[0] === targetId);
   if (rowIndex < 1) return false;
@@ -146,6 +146,19 @@ async function updateUserPassword(env, targetId, password) {
   await sheets(env, `/values/${encodeURIComponent(`Users!F${rowIndex + 1}:G${rowIndex + 1}`)}?valueInputOption=RAW`, {
     method: 'PUT', body: JSON.stringify({ values: [[passwordHash, salt]] })
   });
+  await sheets(env, `/values/${encodeURIComponent(`Users!N${rowIndex + 1}:N${rowIndex + 1}`)}?valueInputOption=RAW`, { method: 'PUT', body: JSON.stringify({ values: [['resolved']] }) });
+  rowCache.delete('Users');
+  return true;
+}
+
+async function requestPasswordReset(env, targetId) {
+  await ensureUserColumns(env);
+  const result = await sheets(env, `/values/${encodeURIComponent('Users!A1:N')}`);
+  const values = result.values || [];
+  const rowIndex = values.findIndex((row, index) => index > 0 && row[0] === targetId);
+  if (rowIndex < 1) return false;
+  const requestedAt = new Date().toISOString();
+  await sheets(env, `/values/${encodeURIComponent(`Users!M${rowIndex + 1}:N${rowIndex + 1}`)}?valueInputOption=RAW`, { method: 'PUT', body: JSON.stringify({ values: [[requestedAt, 'pending']] }) });
   rowCache.delete('Users');
   return true;
 }
@@ -156,7 +169,7 @@ async function requireSheets(env) {
   if (missing.length) throw new Error(`Faltan variables de producción en Cloudflare: ${missing.join(', ')}.`);
 }
 async function ensureUserColumns(env) {
-  await sheets(env, `/values/${encodeURIComponent('Users!K1:L1')}?valueInputOption=RAW`, { method: 'PUT', body: JSON.stringify({ values: [['cedula', 'canScan']] }) });
+  await sheets(env, `/values/${encodeURIComponent('Users!K1:N1')}?valueInputOption=RAW`, { method: 'PUT', body: JSON.stringify({ values: [['cedula', 'canScan', 'resetRequestedAt', 'resetRequestStatus']] }) });
 }
 
 function normalizeCedula(value) { return String(value || '').trim().replace(/\s+/g, ''); }
@@ -225,6 +238,14 @@ async function api(request, env) {
       await append(env, 'Users', user);
       return json({ token: await makeSession(user, env), user: { name, email: '', cedula, role: 'admin', canScan: true, entityName } }, 201);
     }
+    if (request.method === 'POST' && path === 'password-reset-requests') {
+      const body = await request.json();
+      const cedula = normalizeCedula(body.cedula);
+      if (!cedula) return fail('Escribe tu número de cédula.');
+      const account = (await rows(env, 'Users')).find(item => item.active !== 'false' && normalizeCedula(item.cedula) === cedula);
+      if (account && account.resetRequestStatus !== 'pending') await requestPasswordReset(env, account.id);
+      return json({ ok: true, message: 'Si encontramos una cuenta con esa cédula, se envió la solicitud al administrador.' });
+    }
     if (request.method === 'POST' && path === 'recover-admin-password') {
       const body = await request.json();
       if (!env.BOOTSTRAP_SETUP_KEY) return fail('La recuperación del administrador no está configurada en Cloudflare.', 500);
@@ -292,6 +313,10 @@ async function api(request, env) {
     if (user.role !== 'admin' && path !== 'my-qr' && path !== 'me' && !(user.canScan && request.method === 'POST' && path === 'scan')) return fail('Tu cuenta solo permite consultar su QR personal.', 403);
     if (user.role !== 'admin' && (path === 'users' || path.startsWith('users/') || path === 'workers' || path.startsWith('workers/') || path === 'events' || path === 'export')) return fail('Solo el administrador puede consultar o cambiar esta información.', 403);
 
+    if (request.method === 'GET' && path === 'password-reset-requests' && user.role === 'admin') {
+      const requests = (await rows(env, 'Users')).filter(item => item.entityId === user.entityId && item.active !== 'false' && item.resetRequestStatus === 'pending').map(item => ({ id: item.id, name: item.name, cedula: item.cedula || '', requestedAt: item.resetRequestedAt || '' })).sort((a, b) => b.requestedAt.localeCompare(a.requestedAt));
+      return json({ requests });
+    }
     if (request.method === 'GET' && path === 'dashboard' && user.role === 'admin') {
       const [workers, events, users] = await Promise.all([rows(env, 'Workers'), rows(env, 'Events'), rows(env, 'Users')]);
       const activeUsers = users.filter(item => item.entityId === user.entityId && item.active !== 'false');
@@ -306,7 +331,7 @@ async function api(request, env) {
         workers: activeWorkers.map(({ qrToken, ...worker }) => worker),
         events: displayEvents.sort((a, b) => b.occurredAt.localeCompare(a.occurredAt)),
         report: attendanceReport(activeWorkers, ownEvents),
-        users: activeUsers.map(({ id, name, role, createdAt, cedula, canScan }) => ({ id, name, role, createdAt, cedula: cedula || '', canScan: role === 'admin' || canScan === 'true' }))
+        users: activeUsers.map(({ id, name, role, createdAt, cedula, canScan, resetRequestedAt, resetRequestStatus }) => ({ id, name, role, createdAt, cedula: cedula || '', canScan: role === 'admin' || canScan === 'true', resetRequestedAt: resetRequestedAt || '', resetRequestStatus: resetRequestStatus || '' }))
       });
     }
 
@@ -332,7 +357,7 @@ async function api(request, env) {
       return worker ? json({ token: worker.qrToken, name: worker.name, cedula: worker.cedula }) : fail('No se encontró la persona.', 404);
     }
     if (request.method === 'GET' && path === 'users') {
-      return json((await rows(env, 'Users')).filter(u => u.entityId === user.entityId && u.active !== 'false').map(({ id, name, role, createdAt, cedula, canScan }) => ({ id, name, role, createdAt, cedula: cedula || '', canScan: role === 'admin' || canScan === 'true' })));
+      return json((await rows(env, 'Users')).filter(u => u.entityId === user.entityId && u.active !== 'false').map(({ id, name, role, createdAt, cedula, canScan, resetRequestedAt, resetRequestStatus }) => ({ id, name, role, createdAt, cedula: cedula || '', canScan: role === 'admin' || canScan === 'true', resetRequestedAt: resetRequestedAt || '', resetRequestStatus: resetRequestStatus || '' })));
     }
     if (request.method === 'PUT' && path.startsWith('users/') && path.endsWith('/access')) {
       const targetId = path.split('/')[1];
