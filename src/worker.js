@@ -18,6 +18,8 @@ function privateKeyBytes(value) {
 let tokenCache;
 const rowCache = new Map();
 const ROW_CACHE_TTL_MS = 10_000;
+const scanLocks = new Map();
+const MIN_EXIT_DELAY_MS = 60 * 60 * 1000;
 
 function json(data, status = 200) {
   return new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
@@ -45,6 +47,31 @@ function attendanceReport(activeWorkers, ownEvents) {
     if (!existingKeys.has(key)) report.push({ workerId: worker.id, name: worker.name, cedula: worker.cedula, date: localDate(), entry: '', exit: '', hours: '', status: 'Sin registro' });
   }
   return report.sort((a, b) => b.date.localeCompare(a.date) || a.name.localeCompare(b.name));
+}
+function personalAttendance(events, workerId) {
+  const grouped = new Map();
+  for (const event of events.filter(item => item.workerId === workerId)) {
+    if (!grouped.has(event.localDate)) grouped.set(event.localDate, []);
+    grouped.get(event.localDate).push(event);
+  }
+  return [...grouped.entries()].map(([date, group]) => {
+    group.sort((a, b) => a.occurredAt.localeCompare(b.occurredAt));
+    const entry = group.find(item => item.type === 'entrada')?.occurredAt || '';
+    const exit = group.find(item => item.type === 'salida')?.occurredAt || '';
+    return { date, entry, exit, status: exit ? 'Completo' : entry ? 'Pendiente de salida' : 'Sin registro' };
+  }).sort((a, b) => b.date.localeCompare(a.date));
+}
+async function withScanLock(key, action) {
+  const previous = scanLocks.get(key) || Promise.resolve();
+  let release;
+  const current = new Promise(resolve => { release = resolve; });
+  scanLocks.set(key, current);
+  await previous.catch(() => {});
+  try { return await action(); }
+  finally {
+    release();
+    if (scanLocks.get(key) === current) scanLocks.delete(key);
+  }
 }
 
 async function digestPassword(password, salt) {
@@ -78,24 +105,29 @@ async function sheets(env, path, init = {}) {
   if (!response.ok) throw new Error(`Google Sheets: ${result.error?.message || response.status}`);
   return result;
 }
-async function rows(env, tab) {
+async function rows(env, tab, forceRefresh = false) {
   const cached = rowCache.get(tab);
-  if (cached?.value && cached.expires > Date.now()) return cached.value;
-  if (cached?.pending) return cached.pending;
+  if (!forceRefresh && cached?.value && cached.expires > Date.now()) return cached.value;
+  if (!forceRefresh && cached?.pending) return cached.pending;
   const pending = (async () => {
-  const result = await sheets(env, `/values/${encodeURIComponent(`${tab}!A1:Z`)}`);
-  const values = result.values || [];
+    const result = await sheets(env, `/values/${encodeURIComponent(`${tab}!A1:Z`)}`);
+    const values = result.values || [];
     return values.slice(1).map(row => Object.fromEntries(SHEETS[tab].map((key, i) => [key, row[i] ?? ''])));
   })();
-  rowCache.set(tab, { pending });
+  if (!forceRefresh) rowCache.set(tab, { pending });
   try {
     const value = await pending;
-    rowCache.set(tab, { value, expires: Date.now() + ROW_CACHE_TTL_MS });
+    if (!forceRefresh) rowCache.set(tab, { value, expires: Date.now() + ROW_CACHE_TTL_MS });
     return value;
   } catch (error) {
     rowCache.delete(tab);
     throw error;
   }
+}
+async function verifyAdminPassword(env, user, password) {
+  if (user.role !== 'admin' || !password) return false;
+  const account = (await rows(env, 'Users')).find(item => item.id === user.sub && item.entityId === user.entityId && item.active !== 'false');
+  return Boolean(account && await digestPassword(String(password), account.salt) === account.passwordHash);
 }
 async function append(env, tab, record) {
   const row = SHEETS[tab].map(key => record[key] ?? '');
@@ -224,7 +256,9 @@ async function api(request, env) {
     if (request.method === 'GET' && path === 'me') return json({ id: user.sub, name: user.name, email: user.email, cedula: user.cedula, role: user.role, canScan: user.canScan, entityName: user.entityName });
     if (request.method === 'GET' && path === 'my-qr') {
       const worker = (await rows(env, 'Workers')).find(item => item.id === user.sub && item.entityId === user.entityId && item.active !== 'false');
-      return worker ? json({ token: worker.qrToken, name: worker.name, cedula: worker.cedula }) : fail('No encontramos un QR asociado a tu cuenta.', 404);
+      if (!worker) return fail('No encontramos un QR asociado a tu cuenta.', 404);
+      const events = (await rows(env, 'Events')).filter(item => item.entityId === user.entityId);
+      return json({ token: worker.qrToken, name: worker.name, cedula: worker.cedula, attendance: personalAttendance(events, worker.id) });
     }
     if (user.role !== 'admin' && path !== 'my-qr' && path !== 'me' && !(user.canScan && request.method === 'POST' && path === 'scan')) return fail('Tu cuenta solo permite consultar su QR personal.', 403);
     if (user.role !== 'admin' && (path === 'users' || path.startsWith('users/') || path === 'workers' || path.startsWith('workers/') || path === 'events' || path === 'export')) return fail('Solo el administrador puede consultar o cambiar esta información.', 403);
@@ -250,6 +284,7 @@ async function api(request, env) {
       const body = await request.json();
       const name = String(body.name || '').trim(), cedula = String(body.cedula || '').trim();
       if (!name || !cedula) return fail('Nombre y cédula son obligatorios.');
+      if (!await verifyAdminPassword(env, user, body.adminPassword)) return fail('Confirma la contraseña del administrador para agregar trabajadores.', 403);
       const list = await rows(env, 'Workers');
       if (list.some(w => w.entityId === user.entityId && w.cedula === cedula && w.active !== 'false')) return fail('Ya existe una persona activa con esa cédula.', 409);
       const worker = { id: id(), entityId: user.entityId, name, cedula, qrToken: id(), createdAt: new Date().toISOString(), active: 'true' };
@@ -270,6 +305,7 @@ async function api(request, env) {
       const cedula = normalizeCedula(body.cedula);
       const canScan = body.canScan === true;
       if (!cedula) return fail('La cédula es obligatoria.');
+      if (!await verifyAdminPassword(env, user, body.adminPassword)) return fail('Confirma la contraseña del administrador para cambiar estos permisos.', 403);
       const users = await rows(env, 'Users');
       const target = users.find(item => item.id === targetId && item.entityId === user.entityId && item.active !== 'false');
       if (!target) return fail('No encontramos ese usuario activo.', 404);
@@ -290,13 +326,23 @@ async function api(request, env) {
       const worker = (await rows(env, 'Workers')).find(w => w.entityId === user.entityId && w.qrToken === qrToken && w.active !== 'false');
       if (!worker) return fail('El QR no pertenece a una persona activa de esta entidad.', 404);
       const date = localDate();
-      const today = (await rows(env, 'Events')).filter(e => e.entityId === user.entityId && e.workerId === worker.id && e.localDate === date).sort((a,b) => a.occurredAt.localeCompare(b.occurredAt));
-      if (today.length >= 2) return fail('Esta persona ya tiene entrada y salida registradas hoy.', 409);
-      const type = today.length === 0 ? 'entrada' : today[0].type === 'entrada' ? 'salida' : null;
-      if (!type) return fail('No se puede determinar el siguiente registro. Revisa la hoja de asistencia.', 409);
-      const event = { id: id(), entityId: user.entityId, workerId: worker.id, workerName: worker.name, cedula: worker.cedula, type, occurredAt: new Date().toISOString(), operatorId: user.sub, operatorName: user.name, localDate: date };
-      await append(env, 'Events', event);
-      return json(event, 201);
+      return withScanLock(`${user.entityId}|${worker.id}|${date}`, async () => {
+        const today = (await rows(env, 'Events', true)).filter(event => event.entityId === user.entityId && event.workerId === worker.id && event.localDate === date).sort((a, b) => a.occurredAt.localeCompare(b.occurredAt));
+        if (today.length >= 2) return fail('Esta persona ya tiene entrada y salida registradas hoy.', 409);
+        let type;
+        if (today.length === 0) type = 'entrada';
+        else if (today.length === 1 && today[0].type === 'entrada') {
+          const elapsed = Date.now() - Date.parse(today[0].occurredAt);
+          if (elapsed < MIN_EXIT_DELAY_MS) {
+            const remainingMinutes = Math.ceil((MIN_EXIT_DELAY_MS - elapsed) / 60_000);
+            return fail(`La salida se habilita después de 1 hora. Faltan aproximadamente ${remainingMinutes} minutos.`, 409);
+          }
+          type = 'salida';
+        } else return fail('Ya existe un registro de entrada para hoy; no se puede guardar otra entrada.', 409);
+        const event = { id: id(), entityId: user.entityId, workerId: worker.id, workerName: worker.name, cedula: worker.cedula, type, occurredAt: new Date().toISOString(), operatorId: user.sub, operatorName: user.name, localDate: date };
+        await append(env, 'Events', event);
+        return json(event, 201);
+      });
     }
     if (request.method === 'GET' && path === 'export') {
       const [workers, events] = await Promise.all([rows(env, 'Workers'), rows(env, 'Events')]);
